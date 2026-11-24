@@ -15,8 +15,10 @@ contract. Do not replace it with a separate singlet-only fit or a private solver
    desired science reduction and legacy calibration.
 3. Run run_observation.py. Fit through the installed tolteca_kids workflow,
    retain both Tune blocks, and let the raw context select the recorded block
-   for the target. Inspect channels.ecsv and components.ecsv before interpreting
-   maps. Keep original APT bad flags and ambiguous/missing identities explicit.
+   for the target. Use `--prepare-only` and open `tune-qa/index.html` to
+   review localized residuals and agreement at the actual science tone before
+   launching Citlali. Inspect channels.ecsv and components.ecsv for admission
+   decisions. Keep original APT bad flags and ambiguous/missing identities explicit.
 4. Use the same scientific settings, APT optical calibration and weighting
    prescription for the legacy control. Keep sample policies distinct. Numerical
    acceptance still rejects hard failures and does not enlarge the joint search

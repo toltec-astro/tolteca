@@ -121,6 +121,40 @@ comparison. Use fresh output directories for different controls.
 
 ## 3. Inspect the generated products
 
+Open `tune-qa/index.html` to review the calibration used for this observation.
+Both `--prepare-only` and the mapping command generate this report before
+publishing `citlali.yaml`. Use `--prepare-only` when you want to inspect the
+fits before deciding whether to launch Citlali. After review, the existing
+map runner accepts the prepared configuration directly. For the example above
+with default variance cuts, run
+
+```sh
+"$TUNE_STACK/venv/bin/python" \
+  "$TUNE_SOURCE/examples/tune_model_comparison/run_xprime_control.py" \
+  "$TUNE_CITLALI" /results/152434-v3/citlali.yaml /results/152434-v3/maps
+```
+
+Pass `--no-variance-cuts` to that runner if you prepared that comparison option.
+
+The report overlays the measured I and Q with the saved group model across
+each recorded sweep. It marks the samples used by the fitter and identifies
+residual structure between fitting windows. Inspect evidence within the fit
+span first. Predictions beyond that span are extrapolations. A residual can
+change sign between probes and still occur at the same physical frequency.
+
+For the sweep bound to the observation, the report compares measured and
+fitted values and slopes at the actual science tone. A second-sweep feature
+match uses absolute RF. The JSON records the association used for any
+same-frequency slope comparison and identifies ambiguous or missing matches.
+Scores are expressed in units of estimated sweep noise. They prioritize
+inspection and have no calibrated false-alarm probability.
+
+This QA is advisory. Existing fit and binding flags determine detector
+admission. A detector with an unevaluable fit or tone is labeled explicitly.
+The QA describes the recorded tune. Science I/Q can subsequently drift into
+a region where the inverse is poorly conditioned, which requires a
+timestream check.
+
 ```text
 152434-v3/
   input-config.yaml             # resolved source config, before model replacement
@@ -130,6 +164,8 @@ comparison. Use fresh output directories for different controls.
   apt.ecsv                     # existing optical calibration + explicit joint binding
   legacy-apt.ecsv               # same eligibility, without V3 component metadata
   channels.ecsv                # every acquired APT row and its disposition
+  tune-qa/index.html           # ranked sweep review and measured/model plots
+  tune-qa/report.json          # machine-readable evidence of fit quality
   components.json / .ecsv       # saved group/component/channel/UID correspondence
   citlali.yaml / legacy.yaml    # exact prepared native configurations
   logs/fit.log

@@ -23,10 +23,12 @@ from astropy.table import Table, vstack
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE))
 
 from prepare_array_map_control import channel_ledger, prepare_context  # noqa: E402
 from prepare_joint_map_control import bind_network  # noqa: E402
 from run_xprime_control import run as run_native  # noqa: E402
+from tune_qa import write_tune_qa  # noqa: E402
 
 from tolteca_datamodels.data_prod import (  # noqa: E402
     DataProdIndex,
@@ -269,9 +271,22 @@ def prepare(  # noqa: C901, PLR0913, PLR0915 -- explicit preparation and provena
                 argv, env=env, stdout=log, stderr=subprocess.STDOUT, check=True
             )
         model_index = resolve_index(store.get_index_path(tune_uid, "dp_raw_obs_proc"))
+    model_index = Path(model_index)
+    if model_index.is_dir():
+        model_index /= "index.yaml"
     model = DataProdIndex.read(model_index)
     context, stub, inputs = prepare_context(manifest, model, store)
     apt, components, channels = bound_apt(original, context, model)
+    # Assess the final scalar and joint bindings before publishing a runnable config.
+    tune_qa = write_tune_qa(
+        model,
+        context,
+        channels,
+        components,
+        output / "tune-qa",
+        manifest=manifest,
+        model_index=model_index,
+    )
     apt_path = output / "apt.ecsv"
     apt.write(apt_path)
     channels.write(output / "channels.ecsv")
@@ -314,6 +329,7 @@ def prepare(  # noqa: C901, PLR0913, PLR0915 -- explicit preparation and provena
         "schema": "tune-comparison/1",
         "target_uid": target_uid,
         "tune_uid": tune_uid,
+        "tune_qa": tune_qa,
         "model_index": str(Path(model_index).resolve()),
         "stub_index": str(stub.base_path / "index.yaml"),
         "inputs": inputs,
