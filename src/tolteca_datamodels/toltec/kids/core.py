@@ -23,6 +23,7 @@ from tollan.accessor import Mapping, NameMapping, Schema
 from tollan.accessor.xarray import XarrayMapper
 
 from ..toltecdb import ToltecDBRawObsType
+from .adc import adc_snap_frac as _adc_snap_frac
 
 if TYPE_CHECKING:
     from ..types import ToltecDataKind
@@ -74,6 +75,7 @@ class ToltecKidsIOSchema(Schema):
     - frequency: Sweep frequency axis (sweep / nsweeps dim)
 
     **Instrument Settings:**
+    - adc_snap: Open and close ADC snapshots (Header.Toltec.AdcSnapData)
     - atten_drive: Drive attenuation (Header.Toltec.DriveAtten)
     - atten_sense: Sense attenuation (Header.Toltec.SenseAtten)
 
@@ -118,6 +120,7 @@ class ToltecKidsIOSchema(Schema):
     )
 
     # Instrument settings
+    adc_snap: Mapping = NameMapping("Header.Toltec.AdcSnapData")
     atten_drive: Mapping = NameMapping("Header.Toltec.DriveAtten")
     atten_sense: Mapping = NameMapping("Header.Toltec.SenseAtten")
     atten_in: Mapping = NameMapping(("Header.Toltec.AttenIn", "atten_in"))
@@ -798,6 +801,26 @@ class ToltecKidsAccessor:
             return None
         arr = self.mapper.get_arr(self._root_ds, self.mapper.schema.phase_tones)
         return arr
+
+    @functools.cached_property
+    def adc_snap(self) -> xr.DataArray | None:
+        """Open and close ADC snapshots, kept lazy when backed by a file."""
+        field = self.mapper.schema.adc_snap
+        if field not in self.mapper:
+            return None
+        return self.mapper.get_arr(self._root_ds, field)
+
+    @functools.cached_property
+    def adc_snap_frac(self) -> float | None:
+        """Mean ADC span in units of full scale, or None without a snapshot.
+
+        Requires decoded signed 12-bit counts. This measures range usage,
+        not the frequency of clipping.
+        """
+        snapshot = self.adc_snap
+        if snapshot is None:
+            return None
+        return _adc_snap_frac(snapshot.to_numpy())
 
     # Data Kind Identification
     # ========================
