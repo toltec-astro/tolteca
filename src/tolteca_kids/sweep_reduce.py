@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import xarray as xr
 from pydantic import ConfigDict, Field
 from tollan.pipeline import Step, StepContext
@@ -13,6 +14,7 @@ from ._reduction import calculation_settings, ensure_blocks, select_block
 from .blocks import NODE_TYPE
 from .config import SweepReduceConfig
 from .sweep import ReducedSweepView, ToltecSweepMapper
+from .sweep_quality import network_trace, repeat_quality
 
 __all__ = ["SweepReduce", "SweepReduceConfig", "SweepReduceContext"]
 
@@ -148,9 +150,14 @@ class SweepReduce(Step[SweepReduceConfig, SweepReduceContext]):
             slice(int(a - starts[0]), int(b - starts[0]))
             for a, b in zip(starts, ends, strict=True)
         ]
+        i_data = mapper.get_arr(raw, schema.I)
+        q_data = mapper.get_arr(raw, schema.Q)
+        if config.repeat_quality:
+            i_data = i_data.compute()
+            q_data = q_data.compute()
         payload = reduce_sweep_samples(
-            mapper.get_arr(raw, schema.I),
-            mapper.get_arr(raw, schema.Q),
+            i_data,
+            q_data,
             sample_dim=mapper.get_name(schema.n_times),
             sample_slices=sample_slices,
             compute_uncertainty=config.compute_uncertainty,
@@ -198,4 +205,44 @@ class SweepReduce(Step[SweepReduceConfig, SweepReduceContext]):
                 ): block.meta.f_lo_center,
             }
         )
-        scope[path] = xr.DataTree(dataset=payload)
+        result = xr.DataTree(dataset=payload)
+        if config.repeat_quality:
+            snap = (
+                raw.toltec_kids.adc_snap.values if schema.adc_snap in mapper else None
+            )
+            counter, timestamps = _timing(raw)
+            axis = block.meta.chan_axis_table
+            quality = repeat_quality(
+                i_data.transpose(mapper.get_name(schema.n_times), chan_dim).values,
+                q_data.transpose(mapper.get_name(schema.n_times), chan_dim).values,
+                sample_slices,
+                payload[output_mapper.get_name(output_mapper.schema.f_chan)].values,
+                axis["tone_mask"],
+                block.meta.n_sweepreps,
+                snap,
+                counter,
+                timestamps=timestamps,
+                period=1 / block.meta.f_smp.to_value("Hz"),
+            )
+            signal = payload["I"].values + 1j * payload["Q"].values
+            quality.update(network_trace(signal, quality.enabled.values))
+            result["quality"] = xr.DataTree(
+                dataset=quality.assign_coords(chan=payload[chan_dim].values)
+            )
+        scope[path] = result
+
+
+def _timing(raw):
+    """Decode acquisition counters and firmware time relative to the first PPS."""
+    ts = raw.get("Data.Toltec.Ts")
+    counter = timestamps = None
+    if ts is not None and ts.ndim == 2 and ts.shape[1] >= 4:  # noqa: PLR2004
+        values = ts.values
+        if not np.isfinite(values).all():
+            return None, None
+        ticks = values.astype("int64")
+        counter = ticks[:, 3]
+        fpga = raw.get("Header.Toltec.FpgaFreq")
+        if ticks.shape[1] >= 5 and fpga is not None and fpga.item() > 0:  # noqa: PLR2004
+            timestamps = ticks[:, 1] + (ticks[:, 2] - ticks[:, 4]) % 2**32 / fpga.item()
+    return counter, timestamps

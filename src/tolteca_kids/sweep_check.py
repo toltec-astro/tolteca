@@ -33,6 +33,7 @@ from ._reduction import calculation_settings, select_block
 from .roach_tone import READOUT_ELEMENTS, RoachReadoutPowerConfig, readout_power
 from .sweep import ReducedSweepView
 from .sweep_check_view import SweepCheckMapper, SweepCheckView
+from .sweep_quality import network_trace, repair_vna, vna_intervals
 
 __all__ = [
     "DespikeMethod",
@@ -148,6 +149,17 @@ class SweepCheckConfig(StepConfig):
             "and attenuation. ADC usage is included when a snapshot is recorded; "
             "None skips these diagnostics."
         ),
+    )
+
+    repair_vna: bool = Field(
+        default=False,
+        description="Interpolate bracketed VNA low intervals before finding.",
+    )
+    vna_drop_db: float = Field(
+        default=0.4,
+        gt=0,
+        allow_inf_nan=False,
+        description="Depth below the median network level in dB.",
     )
 
     # despike
@@ -281,6 +293,7 @@ class SweepCheckConfig(StepConfig):
 class _SweepCheckData:
     """Sweep quality statistics, flags, and diagnostics."""
 
+    network: xr.Dataset | None = None
     # spike
     mask_spike: npt.NDArray = field(default_factory=lambda: np.empty(0))
     S21_checked: npt.NDArray = field(default_factory=lambda: np.empty(0))
@@ -601,7 +614,9 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
             if not cfg.force and path in scope.children:
                 previous = SweepCheckView(scope[path])
                 if (
-                    "step_unc_outlier_n_sigma_min" in previous.config.model_fields_set
+                    "network" in scope[path].children
+                    and "step_unc_outlier_n_sigma_min"
+                    in previous.config.model_fields_set
                     and calculation_settings(previous.config)
                     == calculation_settings(cfg)
                 ):
@@ -648,13 +663,40 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
         # ----------------------------------------------------------------
         # Spike detection
         # ----------------------------------------------------------------
+        S21_orig = ctd.S21_orig = S21.copy()
+        view = ReducedSweepView(data)
+        meta = view.meta
+        enabled = np.ones(n_chans, dtype=bool)
+        if meta is not None and meta.chan_axis_table is not None:
+            enabled = np.asarray(view.chan_axis_table["tone_mask"], dtype=bool)
+        elif "tone_mask" in view.data_source:
+            enabled = view.data_source["tone_mask"].to_numpy().astype(bool)
+        trace = ctd.network = network_trace(S21, enabled)
+        kind = (
+            meta.obs_type
+            if meta is not None
+            else view.data_source.attrs.get("obs_type")
+        )
+        is_vna = kind == "vna"
+        trace.attrs.update(
+            obs_type=kind or "unknown", repair_enabled=bool(is_vna and cfg.repair_vna)
+        )
+        if is_vna:
+            vna_intervals(trace, cfg.vna_drop_db)
+            if cfg.repair_vna:
+                S21, filled = repair_vna(S21, frequency.to_value(u.Hz), trace)
+                trace["lo_filled"] = (("chan", "probe"), filled)
+                aS21_db = 20 * np.log10(abs(S21))
+                aS21_unc_db = 20 * np.log10(np.e) * np.abs(arrays.S21_unc / S21)
         mask_spike, ctx_spike = cls.find_spike(
             aS21_db,
             medfilt_size=cfg.spike_medfilt_size,
             y_range_min=cfg.chan_range_db_min,
             height_frac_min=cfg.spike_height_frac_min,
         )
-        S21_orig = ctd.S21_orig = S21.copy()
+        if is_vna and cfg.repair_vna:
+            # Never overwrite a reconstructed sample or extrapolate a low endpoint.
+            mask_spike[:, trace.lo_low.to_numpy()] = False
 
         if cfg.despike:
             despike_method = cfg.despike_method
@@ -676,7 +718,7 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
                     aS21_db = 20.0 * np.log10(np.abs(S21))
                     aS21_unc_db = 20 * np.log10(np.e) * np.abs(arrays.S21_unc / S21)
         else:
-            S21_spike = None
+            S21_spike = S21_orig - S21 if is_vna and cfg.repair_vna else None
 
         ctd.S21_checked = S21
         ctd.mask_spike = mask_spike
@@ -715,6 +757,8 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
         chan_level = ctd.chan_level = np.mean(aS21_db, axis=1)
         y_rms_no_spike = aS21_unc_db.copy()
         y_rms_no_spike[mask_spike] = np.nan
+        if is_vna and cfg.repair_vna:
+            y_rms_no_spike[:, trace.lo_low.to_numpy()] = np.nan
         chan_rms_mean = ctd.chan_rms_mean = np.nanmean(y_rms_no_spike, axis=1)
         ctd.chan_rms_std = np.nanstd(y_rms_no_spike, axis=1)
         ctd.swp_rms_med = float(np.median(chan_rms_mean))
@@ -1185,6 +1229,11 @@ def _make_check_result(values, sweep, config):  # noqa: C901, PLR0912 -- explici
         result[cast("str", mapper.get_name(getattr(schema, group + "_subpath")))] = (
             xr.DataTree(dataset=ds)
         )
+    if values.network is not None:
+        network = values.network
+        if "chan" in network.dims:
+            network = network.assign_coords(chan=sweep.I.coords[sweep.I.dims[0]].values)
+        result["network"] = xr.DataTree(dataset=network)
     corrected = sweep.data_source.copy(deep=False)
     signal = values.S21_checked
     for source, value in ((sweep.I, signal.real), (sweep.Q, signal.imag)):

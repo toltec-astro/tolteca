@@ -34,6 +34,7 @@ class _Sweep:
     Q: np.ndarray
     f_chan: np.ndarray
     amp: np.ndarray
+    quality: xr.Dataset
 
 
 def _read_sweep(source, channels):
@@ -75,6 +76,10 @@ def _read_sweep(source, channels):
             Q=arrays[2],
             f_chan=axis["f_chan"][selected].to_value(u.Hz),
             amp=np.asarray(axis["tone_amp"][selected]).copy(),
+            quality=block.tree["sweep/quality"]
+            .to_dataset(inherit=False)
+            .isel(chan=selected)
+            .load(),
         )
 
 
@@ -320,4 +325,8 @@ def _fit(sweeps, attenuation, config):  # noqa: C901, PLR0915 -- Assemble aligne
         data[name].attrs["signal_frame"] = (
             "normalized to the lowest-power final sample, then cable-delay corrected"
         )
+    # Keep quality evidence alongside each ladder level, independent of selection.
+    diagnostics = xr.concat([s.quality for s in sweeps], dim="power")
+    for name, variable in diagnostics.data_vars.items():
+        data[f"quality_{name}"] = variable
     return DriveFitResult(data)

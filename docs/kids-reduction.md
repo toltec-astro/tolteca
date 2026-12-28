@@ -320,3 +320,82 @@ marker, not a checksum or a distributed transaction guarantee.
 Database registration and Web catalog projection are separate consumers. They
 must only publish completed products. Reduction itself does not require a
 database or orchestration service.
+
+## Sweep quality and VNA finding
+
+Use an individual block after reduction. The acquisition, the reduced sweep
+and the checked copy have different roles. A Tune has separate blocks for
+its passes. Every DriveFit input is assessed separately.
+
+```python
+from tolteca_kids import KidsFind, SweepCheck, SweepReduce
+
+SweepReduce()(block)
+quality = block["sweep/quality"].to_dataset(inherit=False)
+print(quality.common_rms_db, quality.repeat_p99_ratio)
+SweepCheck(repair_vna=True, vna_drop_db=0.4)(block)
+check = SweepCheck.view(block)
+print(check.network)
+# For a VNA block with the recorded probe table
+KidsFind()(block)
+candidates = KidsFind.view(block).detected
+```
+
+### What to inspect
+
+`SweepReduce(repeat_quality=True)` is the default. Set it to false to skip
+the raw diagnostics and their cost. Computing them loads both components
+of one block and retains repeat deviations temporarily. Missing raw repeats
+cannot be recovered from an already averaged file. The result is under
+`sweep/quality` (or the aliased reduction). Native DriveFit records the same
+variables prefixed with `quality_` along its power axis, using the complete
+recorded comb for network statistics even when fitting selected channels.
+These diagnostics do not change selection, weights or power recommendations.
+
+| Variables | Interpretation |
+| --- | --- |
+| reads, expected_reads, count_mismatch, nonfinite_tones | Actual and programmed reads per LO step, count disagreement and number of enabled tones with nonfinite data. An expected count of −1 means unavailable. |
+| packet_breaks, max_cadence_error_s | Packet counter discontinuities and maximum absolute cadence error **within** each dwell. Gaps during LO changes are excluded. Fields require compatible timing headers. |
+| adc_valid, adc_i_*, adc_q_*, adc_iq_corr | Per acquisition snapshot, interleaved signed 12-bit I and Q. Each component has counts at −2048 and +2047, minimum headroom in codes and RMS. Invalid packing or missing arrays give unknown values or absent fields. The same acquisition snapshots can appear in several blocks. A quiet snapshot does not rule out a transient. |
+| repeat_fraction | Per tone and step, sample standard deviation of complex reads divided by the magnitude of their mean and by the square root of the read count. |
+| rf_hz, repeat_p99_ratio, repeat_above_8x | Nominal RF and the 99th percentile absolute complex deviation from each dwell mean across reads, divided by the median percentile over enabled tones. The 8× indicator is exploratory. |
+| common_reference, common_rms_db, common_phase_rms_deg, common_above_003_db | Read-to-read RMS of median amplitude and phase residuals relative to the dwell mean. Use enabled tones outside 820–835 MHz to test for fluctuations beyond the affected band. The 0.03 dB indicator is exploratory. |
+| usable_tones, level_db, delta_db, delta_deg | Number of finite nonzero enabled tones, recentered median of tone-relative log amplitudes and median signed changes between adjacent settings. Each tone's difference is calculated before the median. The first difference is unavailable. |
+
+The network statistics require at least eight usable tones. Missing support
+gives NaN. A large fluctuation identifies a measurement to examine. It does
+not establish the source of interference. The indicators above are historical
+reference levels, not calibrated probabilities.
+
+### VNA correction
+
+`SweepCheck` records the original network statistics in `check.network`.
+Only a block with observation type `vna` receives a low-state mask.
+For a standalone reduced dataset without block metadata the caller must
+explicitly set its `obs_type` attribute to `vna` to request VNA treatment.
+Never mark a targeted sweep as a VNA. Simultaneous resonance dips are
+expected in targeted measurements.
+
+For each enabled tone subtract its median amplitude in dB. Take the median
+across tones at each LO setting and subtract the median of this network
+trace. Flag settings strictly below −0.4 dB by default. The positive depth
+is configurable via `vna_drop_db`. Inspect `lo_low`, `lo_run_length` and
+`lo_bracketed`. Each block starts a new trace.
+
+The default `repair_vna=False` reports intervals while preserving the
+existing finder input. With repair enabled, use the two measured samples
+immediately outside a closed interval on the same probe. Interpolate complex
+I/Q linearly in physical frequency before ordinary despiking, D21 and S21
+finding. Open edges and runs without valid increasing frequency support or
+finite nonzero anchors are left in place. The spike stage skips flagged LO
+samples. Inspect `lo_filled` for the exact samples replaced. The original
+I/Q and uncertainties remain available. Exclude flagged LO settings from
+the corrected noise statistic. No hardware adjustments are made.
+
+The saved detection table adds `lo_distance_hz`, `lo_run_length`, `lo_edge`
+and `lo_repaired` for the nearest flagged RF sample across probes. Inspect
+distance alongside the other fields. Overlapping probes can contribute,
+so proximity alone cannot establish whether a candidate depended on repair.
+No flagged sample gives NaN distance and a run length of zero. The historical
+ECSV column contract is unchanged. Use the subsequent target fit to confirm
+a candidate, especially near long gaps.

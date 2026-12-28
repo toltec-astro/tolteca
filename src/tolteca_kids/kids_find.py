@@ -26,6 +26,7 @@ from .match1d import Match1D, Match1DResult
 from .peaks1d import Peaks1D, Peaks1DResult
 from .sweep import ReducedSweepView
 from .sweep_check import SweepCheck, _extract_sweep_arrays
+from .sweep_quality import candidate_quality
 
 __all__ = [
     "KidsFind",
@@ -891,6 +892,12 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
                 **match_kw,
             )
 
+        network = ctd_sc.network if ctd_sc is not None else None
+        if network is not None and "lo_low" in network:
+            for name, values in candidate_quality(
+                detected["f"].to_value(u.Hz), s21_f.to_value(u.Hz), network
+            ).items():
+                detected[name] = values
         identity = {}
         if view.meta is not None:
             identity = {

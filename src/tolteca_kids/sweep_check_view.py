@@ -154,6 +154,13 @@ class SweepCheckView(XarrayAccessorBase[SweepCheckMapper]):
         ).u.quantity
 
     @property
+    def network(self):
+        """Original network statistics, with VNA flags when applicable."""
+        if "network" not in self.data_source.children:
+            return None
+        return self.data_source["network"].to_dataset()
+
+    @property
     def mask_spike(self):
         """Detected spike samples, indexed by channel and probe."""
         return self.mapper.get_arr(

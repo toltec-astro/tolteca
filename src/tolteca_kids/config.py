@@ -84,6 +84,9 @@ class SweepReduceConfig(StepConfig):
     block: int = Field(default=-1, ge=-1)
     force: bool = Field(default=False, description="Recompute existing reduced data.")
     compute_uncertainty: bool = True
+    repeat_quality: bool = Field(
+        default=True, description="Record per-block repeat and ADC diagnostics."
+    )
 
 
 class TimestreamReduceConfig(StepConfig):
