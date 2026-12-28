@@ -14,6 +14,21 @@ from tollan.utils.np import strip_unit
 from typing_extensions import assert_never
 
 
+def _valid_heights(peaks, labels):
+    """Keep other candidates, including those sharing a rejected peak's label."""
+    height = np.asarray(peaks["height"])
+    bad = ~np.isfinite(height) | (height <= 0)
+    if not bad.any():
+        return peaks
+    for row in peaks[bad]:
+        logger.warning(
+            "Skipping peak at index {} with height {}", row["idx"], row["height"]
+        )
+    orphaned = np.setdiff1d(peaks["label"][bad], peaks["label"][~bad])
+    labels[np.isin(labels, orphaned)] = 0
+    return peaks[~bad]
+
+
 def _peakdetect(y_axis, lookahead, delta):  # noqa: C901
     """Peak detect algorithm from ``avhn/peakdetect``."""
     # adapted from https://github.com/avhn/peakdetect/blob/master/peakdetect/peakdetect.py
@@ -265,6 +280,7 @@ class Peaks1D(ImmutableBaseModel):
                     labx[labx == ll] = 0
                 peak_info = peak_info[~m_hm_small]
 
+            peak_info = _valid_heights(peak_info, labx)
             peak_width, peak_whs, left_ips, right_ips = peak_widths(
                 y_value,
                 peak_info["idx"],
