@@ -64,6 +64,7 @@ Choose a domain
 
    kids-inputs
    kids-reduction
+   tune-response-regression
    kids-model-reports
    kids-tune-comparison
 

@@ -402,6 +402,9 @@ a candidate, especially near long gaps.
 
 ## Tune response and missing fits
 
+See the [43-observation Tune regression and one-page example](tune-response-regression.md)
+for the paired commissioning results, scope and integration checks.
+
 A converged fit can predict the wrong response at the tone used for observing.
 The Python fitter now saves a separate `tone_response.ecsv` and
 `model_fit/response` for each Tune or target block. Each has one row per acquired
