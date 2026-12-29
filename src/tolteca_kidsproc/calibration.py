@@ -363,7 +363,7 @@ def calibration_pair_model(tree, group_id, chan, resonator_id):
     return KidsSweepWithDelayGain(**values, a=row.gain_a.item(), tau=row.tau.item())
 
 
-def evaluate_calibration(tree, group_id, chan, frequency):
+def evaluate_calibration(tree, group_id, chan, frequency, *, derivative=False):
     """Evaluate selected channel responses without counting repeated segments twice.
 
     Parameters
@@ -373,6 +373,10 @@ def evaluate_calibration(tree, group_id, chan, frequency):
     group_id, chan, frequency : array_like
         Broadcastable group labels, channel labels and probe frequencies in Hz.
         Labels must match the fit table. Input frequency must be finite/positive.
+
+    derivative : bool, optional
+        Return the local analytic d(I+iQ)/df in signal units per Hz instead.
+        This follows the stationary branch and excludes motion across a jump.
 
     Returns
     -------
@@ -409,13 +413,14 @@ def evaluate_calibration(tree, group_id, chan, frequency):
     c = np.where(valid, view.c_re.values[indices] + 1j * view.c_im.values[indices], 0.0)
     a_nl = np.where(valid, view.a_nl.values[indices], 0.0)
     if np.any(a_nl):
-        y, _ = nonlinear_detuning(
+        y, implicit = nonlinear_detuning(
             (ff.ravel()[:, None] / fr - 1) / (2 * r),
             a_nl,
             branch=tree["fit"].attrs.get("nonlinear_branch", "unique"),
         )
         denominator = r * (1 + 2j * y)
     else:
+        implicit = 1.0
         denominator = r + 1j * (ff.ravel()[:, None] / fr - 1)
     kernel = 1 - np.sum(c / denominator, axis=1)
     delta = ff.ravel() - view.f_g.values[indices]
@@ -435,6 +440,20 @@ def evaluate_calibration(tree, group_id, chan, frequency):
         )
         * delta[delay]
     )
+    if derivative:
+        # d y / d f = 1/(2 r fr implicit). A slope at a singular fold is undefined.
+        with np.errstate(divide="ignore", invalid="ignore"):
+            dk = np.sum(1j * c / (fr * implicit * denominator**2), axis=1)
+            dg = np.where(
+                affine,
+                view.H1_re.values[indices] + 1j * view.H1_im.values[indices],
+                gain
+                * (view.gain_a.values[indices] - 2j * np.pi * view.tau.values[indices]),
+            )
+            slope = dg * kernel + gain * dk
+        return np.where(np.isfinite(slope), slope, complex(np.nan, np.nan)).reshape(
+            ff.shape
+        )
     return (gain * kernel).reshape(ff.shape)
 
 

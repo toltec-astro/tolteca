@@ -10,6 +10,7 @@ import xarray as xr
 _ADC_MIN = -2048
 _ADC_MAX = 2047
 _MIN_TONES = 8
+_MIN_SPLIT_READS = 4
 _COMMON_RMS_DB = 0.03
 _REPEAT_RATIO = 8.0
 
@@ -57,7 +58,17 @@ def _adc(snapshot):
     return stats
 
 
-def repeat_quality(  # noqa: PLR0913 -- acquisition arrays and their metadata
+def _record_halves(j, z, mean, iq_cov, odd, even):  # noqa: PLR0913 -- output arrays share the step index
+    """Record the unbiased covariance of the mean and independent read halves."""
+    iq_cov[j] = ((z.real - mean.real) * (z.imag - mean.imag)).mean(axis=0) / (
+        len(z) - 1
+    )
+    if len(z) >= _MIN_SPLIT_READS:
+        odd[j] = z[::2].mean(axis=0)
+        even[j] = z[1::2].mean(axis=0)
+
+
+def repeat_quality(  # noqa: C901, PLR0913 -- acquisition arrays and their metadata
     i_data,
     q_data,
     slices,
@@ -69,6 +80,7 @@ def repeat_quality(  # noqa: PLR0913 -- acquisition arrays and their metadata
     *,
     timestamps=None,
     period=None,
+    response_repeats=False,
 ):
     """Measure complex scatter and common read fluctuations before discarding repeats.
 
@@ -84,6 +96,10 @@ def repeat_quality(  # noqa: PLR0913 -- acquisition arrays and their metadata
     phase = common.copy()
     bad = np.zeros(len(slices), dtype=int)
     deviations = []
+    if response_repeats:
+        iq_cov = np.full_like(noise, np.nan)
+        odd = np.full_like(noise, np.nan + 1j * np.nan, dtype=complex)
+        even = odd.copy()
     for j, part in enumerate(slices):
         z = np.asarray(i_data[part], dtype=float) + 1j * np.asarray(
             q_data[part], dtype=float
@@ -94,6 +110,8 @@ def repeat_quality(  # noqa: PLR0913 -- acquisition arrays and their metadata
             continue
         z[:, ~good] = np.nan
         mean = z.mean(axis=0)
+        if response_repeats:
+            _record_halves(j, z, mean, iq_cov, odd, even)
         delta = abs(z - mean)
         deviations.append(delta)
         use = reference & good & (abs(mean) > 0) & (abs(z) > 0).all(axis=0)
@@ -130,6 +148,15 @@ def repeat_quality(  # noqa: PLR0913 -- acquisition arrays and their metadata
         "common_reference": ("chan", reference),
         **_adc(snapshot),
     }
+    if response_repeats:
+        for key, values in (
+            ("mean_iq_cov", iq_cov),
+            ("odd_i", odd.real),
+            ("odd_q", odd.imag),
+            ("even_i", even.real),
+            ("even_q", even.imag),
+        ):
+            stats[key] = (("chan", "probe"), values.T)
     if counter is not None:
         diff = np.diff(np.asarray(counter, dtype=np.int64)) % 2**32
         jumps = np.r_[False, diff != 1]

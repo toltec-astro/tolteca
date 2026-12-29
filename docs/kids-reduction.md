@@ -399,3 +399,156 @@ so proximity alone cannot establish whether a candidate depended on repair.
 No flagged sample gives NaN distance and a run length of zero. The historical
 ECSV column contract is unchanged. Use the subsequent target fit to confirm
 a candidate, especially near long gaps.
+
+## Tune response and missing fits
+
+A converged fit can predict the wrong response at the tone used for observing.
+The Python fitter now saves a separate `tone_response.ecsv` and
+`model_fit/response` for each Tune or target block. Each has one row per acquired
+channel. These measurements are advisory. They do not change fit weights,
+model parameters, calibration flags, detector selection or tone settings.
+Use `ModelFitConfig(response_diagnostics=False)` to omit them for successful
+fits. The native backend is unchanged.
+
+### Inspect a Tune
+
+After `SweepReduce`, run the following on each selected block, preserving its
+block number. The ordinary `ModelFitConfig()` uses the library defaults.
+`ModelFitConfig.beam_commissioning()` explicitly requests the historical
+nonlinear, affine-gain analysis with a nonlinearity ceiling of 20 and loaded
+Q between 500 and 200,000. The ordinary upper bound remains 100,000.
+
+```python
+from tolteca_kids import KidsFind, ModelFit, SweepCheck
+from tolteca_kids.model_fit import ModelFitConfig
+from tolteca_kids.tone_response import response_table
+
+tree = block.tree
+SweepCheck()(tree)
+KidsFind()(tree)
+ModelFit(ModelFitConfig.beam_commissioning())(tree)
+result = tree[ModelFit.result_path()]
+response = result["response"].to_dataset(inherit=False)
+print(response.attrs["frequency_source"], response.status.values)
+```
+
+The automatic table uses the recorded bank of that block. Its
+`frequency_source` is `acquired_tone`. To test a science observation, verify
+the association of the actual science RF with the Tune block, network and
+channel identities first. Pass a mapping from acquired channel IDs to Hz.
+This works with a reopened product and requires no refit.
+
+```python
+science = response_table(block, result, science_hz=verified_rf_by_channel,
+                         report=calibration_table)
+```
+
+Use the matching `kids_model.ecsv` as `calibration_table`, or omit `report`
+when unavailable. Unknown channel IDs raise an error. Missing or invalid
+frequencies produce `missing_rf`. A supplied mapping never falls back to the
+Tune bank. The caller establishes the science association. A frequency
+match alone cannot establish detector identity.
+
+### Missing data and provenance
+
+* `sweep_check` records `baseline_status` and `positive_baseline_chunks`.
+  Zero scatter uses the smallest measured positive scatter among usable
+  chunks only when one exists. Without it the baseline is unavailable.
+  Nonfinite measurements break the derivative calculation into contiguous
+  intervals. A fully disabled bank reports `no_enabled_channels`.
+* Check `unavailable_reason` on `kids_find` and `model_fit` before requesting
+  a fit or detection view. An unavailable result retains the roster and
+  produces no replacement calibration or tone list. The respective
+  `view()` raises `KeyError` with the reason. A separate block retains its
+  own result. The observing system must still require a valid tone list.
+* `model_fit/input_mask.usable` records the pre-fit mask. Original reduced I/Q,
+  scatter, counts, spike masks and acquisition information stay in the
+  sweep product. The model samples retain the actual optimizer selection.
+  `plan_quality` separates insufficient support, nonpositive residual degrees
+  of freedom and initial Q outside the configured bounds. These groups are
+  skipped individually. Optimizer failures have their own status.
+* Inspect `status` before using any score. `channel_quality_flag` includes
+  inherited internal group warnings and channel-specific conditions.
+  `group_quality_flag` refers to the group at the evaluation frequency.
+  `model_flag` is the exported calibration flag for the original bank.
+  Read the separate JSON dictionaries `internal_flags` and `model_flags` in
+  the metadata. For example bit 13 denotes low power internally and an
+  unusable calibration in the export. A missing flag is −1. Keep
+  `calibration_group_id`, `recovery_reason`, candidate groups and component
+  IDs when a science RF selects a different response.
+
+### Reading a score
+
+One fitted group must contain the RF. Competing groups remain ambiguous.
+The data and model use the same local quadratic slope estimate over
+measured frequencies within 2.55 steps of the RF. At least three samples
+must bracket it. Duplicate frequencies, bad samples and gaps greater than
+1.8 steps break support. Position uses the coincident sample or linear
+interpolation between its immediate neighbors. Separate `in_fit_span` from
+`crosses_fit_span` when comparing results.
+
+For measured and predicted complex slopes $g$ and $p$ in raw I/Q units per Hz,
+`slope_ratio` is $|g/p|$, `slope_angle_deg` is the signed angle of $g/p$,
+and `model_slope_error` is $|p-g|/|g|$. The analytic derivative follows the
+local stationary branch and does not describe a jump. Offset components
+are measured minus predicted position projected along and perpendicular
+to the measured tangent. A constant trace has no usable direction.
+
+The historical `warning` separates position and slope discrepancies at
+five noise units. The comparison uses the larger of the repeat standard
+error and a per-quadrature noise floor from second differences of the
+residuals. `severe` denotes a magnitude ratio outside (0.5, 2) or an
+absolute angle of at least 30 degrees. These are descriptive thresholds.
+
+For $n$ reads at a step, the sample I/Q covariance divided by $n$ estimates
+the covariance of the mean. For either local operator with weights $w_j$,
+the reported covariance is $\sum_j w_j^2 C_j$, assuming independent steps.
+The `position_` and `slope_` fields give the two variances and cross-covariance.
+They are measurement uncertainties. No covariance inversion or regularization
+is applied. Prediction uncertainty and empirical coverage remain uncalibrated.
+
+With repeat quality enabled, interleaved odd/even means require at least
+four reads per step. Their slope error is $|g_{odd}-g_{even}|/|g_{even}|$.
+This raw-read check is independent of model selection and may succeed even
+when a fit is unavailable. Both halves contributed to the full fit.
+For two physical passes, use `compare_passes(first, second, matches=pairs)`
+on response tables evaluated at common RF. Each tuple supplies the first and
+second channel IDs and independently verified power agreement
+(`True`, `False`, or `None` for unknown). Only unique, power-matched pairs
+with supported in-span scores are compared. The second pass is the reference.
+The table records the shift of the recorded tone between passes.
+
+### Regression checks
+
+Set `TOLTECA_TUNE_REPLAY_DIR` to a directory containing the five original
+NetCDF Tune files and run `pytest tests/tolteca_kids/test_tune_replay.py`.
+The local commissioning replay on 28 December 2026 gave these results.
+
+| Tune | Network | Result |
+|---|---|---|
+| 143138, 143458 | NW6 | First passes retained 59 and 24 candidates. The 60 and 23 second-pass channels retained repeat measurements with no usable baseline. |
+| 137758 | NW6 | Both candidate counts were unchanged at 536 and 531. |
+| 137758 | NW0 | 596 of 633 scored, 65 severe. The calibration ECSV matched revision `9e65132` byte for byte. |
+| 137389 | NW2 | 497 of 519 scored, 32 severe. Channel 4 had exported flag zero and a 43.88° full-read slope error. |
+
+Both scored runs used block 1. Its acquired frequencies matched the archived
+science bank in both cases. All 1,152 outcome labels and 1,093 scored responses
+agreed with the full-read BEAM survey to numerical precision. A separate
+raw-read replay across 495 network visits reproduced all 235,399 archived
+odd/even slope errors and angles. The 83 failed NW6 visits had no archived
+repeat score. The survey-wide comparison did not rerun every optimizer or
+any astronomical reduction.
+
+An example of the difference between repeatability and model quality is
+137389 NW2 channel 4 at 696.135254 MHz. Its interleaved slope discrepancy
+was 3.18% and the full-read model discrepancy was 81.52%. The recorded
+calibration flag was zero. The 43.88° full-read angle above uses the archived
+science frequency. The separate one-resonance experiment trained on early
+reads and compared against late reads gave 43.57°.
+
+As an exploratory check, select scored visits in the archived survey with
+`native_tune_flag == 0` and `repeat_slope_error < 0.10`. Of 83,721 such
+visits, 1,366 (1.63%) still met the severe slope criterion. Visits can include
+the same detector multiple times. The 10% repeat criterion is illustrative.
+Neither this count nor the fitted response establishes whether a detector
+can be recovered in a science observation.

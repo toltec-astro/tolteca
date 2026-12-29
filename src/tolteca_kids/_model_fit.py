@@ -6,7 +6,7 @@ import numpy as np
 import xarray as xr
 
 from tolteca_kidsproc.analysis import KidsModelAnalysis
-from tolteca_kidsproc.models import KidsSweepModel
+from tolteca_kidsproc.models import MIN_WINDOW_SAMPLES, KidsSweepModel
 from tolteca_kidsproc.segmentation import group_intervals
 
 from ._model_history import bind_analysis
@@ -156,60 +156,103 @@ def make_plan(sweep, finding, *, fit_n_fwhm, mask, frequency_bounds=None):
     return plan
 
 
-def fit_python(block, config, plan):
-    """Compute first, then return a self-contained result for atomic installation."""
-    sweep = ReducedSweepView(block.tree["sweep"])
-    frequency, signal, _ = _sweep_arrays(sweep)
-    mask = np.isfinite(frequency) & np.isfinite(signal)
-    check_path = SweepCheck.result_path(alias=config.check_alias)
-    if check_path in block.tree.children:
-        check = SweepCheck.view(block.tree, alias=config.check_alias)
-        mask &= ~check.mask_spike & ~check.mask_chan_bad[:, None]
-    elif config.check_alias is not None:
+def _repeat_sigma(block, sweep, steps):
+    """Return the standard errors used by the existing weighted fit."""
+    probe = block.probe_axis
+    mapper = probe.mapper
+    counts = (
+        mapper.get_arr(probe.data_source, mapper.schema.sample_end).values
+        - mapper.get_arr(probe.data_source, mapper.schema.sample_start).values
+    )
+    if counts.shape != (steps,) or np.any(counts < 1):
+        msg = "Sweep uncertainties require aligned positive repeat counts"
+        raise ValueError(msg)
+    sigma = np.stack((sweep.unc_I.values, sweep.unc_Q.values), axis=-1)
+    return sigma / np.sqrt(counts)[None, :, None]
+
+
+def measured_inputs(block, sweep, *, check_alias, weighted, diagnostics=False):
+    """Use exactly the same measurements, channel IDs and masks for fitting and QA."""
+    frequency, signal, channels = _sweep_arrays(sweep)
+    if (
+        frequency.shape != signal.shape
+        or frequency.ndim != _SWEEP_NDIM
+        or sweep.I.dims != sweep.Q.dims
+    ):
+        msg = "Expected channel-by-step measured I/Q and frequencies"
+        raise ValueError(msg)
+    mask = np.isfinite(frequency) & (frequency > 0) & np.isfinite(signal)
+    spikes = np.zeros_like(mask)
+    if SweepCheck.result_path(alias=check_alias) in block.tree.children:
+        check = SweepCheck.view(block.tree, alias=check_alias)
+        spikes = np.asarray(check.mask_spike, dtype=bool)
+        bad = np.asarray(check.mask_chan_bad, dtype=bool)
+        if spikes.shape != mask.shape or bad.shape != channels.shape:
+            msg = "SweepCheck masks do not align with acquired channels and steps"
+            raise ValueError(msg)
+        mask &= ~spikes & ~bad[:, None]
+    elif check_alias is not None:
         msg = "The selected SweepCheck result is absent"
         raise ValueError(msg)
     axis = sweep.chan_axis_table
-    mask &= np.asarray(axis["tone_mask"], dtype=bool)[:, None]
+    if not np.array_equal(channels, axis["chan"]) or len(set(channels)) != len(
+        channels
+    ):
+        msg = "Measured and acquired channels require matching unique identities"
+        raise ValueError(msg)
+    mask &= np.asarray(axis["tone_mask"], bool)[:, None]
     sigma = None
-    if config.use_uncertainty:
-        if sweep.unc_I is None or sweep.unc_Q is None:
+    if (
+        (weighted or diagnostics)
+        and sweep.unc_I is not None
+        and sweep.unc_Q is not None
+    ):
+        sigma = _repeat_sigma(block, sweep, signal.shape[-1])
+    if weighted:
+        if sigma is None:
             msg = "Weighted ModelFit requires sweep repeat uncertainties"
             raise ValueError(msg)
-        probe = block.probe_axis
-        mapper = probe.mapper
-        counts = (
-            mapper.get_arr(probe.data_source, mapper.schema.sample_end).values
-            - mapper.get_arr(probe.data_source, mapper.schema.sample_start).values
-        )
-        if counts.shape != (signal.shape[-1],) or np.any(counts < 1):
-            msg = "Sweep uncertainties require aligned positive repeat counts"
-            raise ValueError(msg)
-        sigma = np.stack((sweep.unc_I.values, sweep.unc_Q.values), axis=-1)
-        sigma = sigma / np.sqrt(counts)[None, :, None]
         mask &= np.all(np.isfinite(sigma) & (sigma > 0), axis=-1)
+    return frequency, signal, axis, mask, sigma, spikes
+
+
+def fit_python(block, config, plan):
+    """Compute first, then return a self-contained result for atomic installation."""
+    sweep = ReducedSweepView(block.tree["sweep"])
+    frequency, signal, axis, mask, sigma, _ = measured_inputs(
+        block, sweep, check_alias=config.check_alias, weighted=config.use_uncertainty
+    )
+    result = xr.DataTree()
+    result.attrs.update(
+        config=config.model_dump_json(),
+        uid_raw_obs=str(block.meta.uid_raw_obs),
+        network=int(block.meta.roach),
+        block=int(block.meta.block),
+    )
+    result["input_mask"] = xr.Dataset(
+        {"usable": (("chan", "step"), mask)}, coords={"chan": np.asarray(axis["chan"])}
+    )
     if plan is None:
+        path = KidsFind.result_path(alias=config.finding_alias)
+        if (
+            path in block.tree.children
+            and "unavailable_reason" in block.tree[path].attrs
+        ):
+            result.attrs.update(
+                plan_source="kids_find",
+                unavailable_reason=block.tree[path].attrs["unavailable_reason"],
+            )
+            return result
         finding = KidsFind.view(block.tree, alias=config.finding_alias)
         plan = make_plan(sweep, finding, fit_n_fwhm=config.fit_n_fwhm, mask=mask)
         origin = "kids_find"
     else:
         origin = "supplied"
-    result = xr.DataTree()
     analysis, history = bind_analysis(block, config.analysis or KidsModelAnalysis())
     screened = screen_plan(
         plan, frequency, signal, axis["chan"], mask=mask, analysis=analysis
     )
-    # Preserve measured IQ units and phase. No normalized or interpolated
-    # quality-check samples are used as independent measurements.
-    payload = sweep.data_source.assign_coords(frequency=sweep.frequency)
-    analysis(
-        payload.kids.sweep,
-        plan.isel(row=np.flatnonzero(screened.fit_eligible.values)),
-        mask=mask,
-        sigma=sigma,
-        probe_frequency=axis["f_chan"].to_value("Hz"),
-        output=result,
-    )
-    result.attrs["sweep_history"] = history
+    result.attrs.update(sweep_history=history, plan_source=origin)
     result["plan"] = xr.DataTree(dataset=plan.copy(deep=True))
     result["plan_quality"] = screened[
         [
@@ -221,6 +264,24 @@ def fit_python(block, config, plan):
             "fit_plan_status",
         ]
     ]
+    if not screened.fit_eligible.values.any():
+        result.attrs["unavailable_reason"] = (
+            "no_eligible_groups"
+            if plan.sizes["row"]
+            else plan.attrs.get("status", "empty_plan")
+        )
+        return result
+    # Preserve measured IQ units and phase. No normalized or interpolated
+    # quality-check samples are used as independent measurements.
+    payload = sweep.data_source.assign_coords(frequency=sweep.frequency)
+    analysis(
+        payload.kids.sweep,
+        plan.isel(row=np.flatnonzero(screened.fit_eligible.values)),
+        mask=mask,
+        sigma=sigma,
+        probe_frequency=axis["f_chan"].to_value("Hz"),
+        output=result,
+    )
     if origin == "kids_find":
         result["peak_links"] = make_peak_links(finding, result.kids.model_fit.fit)
     power = None
@@ -238,7 +299,6 @@ def fit_python(block, config, plan):
         power.attrs["purpose"] = "acquired_sweep"
         result["power"] = power
     result["quality"] = model_fit_quality(result.kids.model_fit, config.quality, power)
-    result.attrs.update({"plan_source": origin, "config": config.model_dump_json()})
     return result
 
 
@@ -255,6 +315,11 @@ def screen_plan(  # noqa: PLR0913 -- measured plan, samples, identity, mask and 
     plan = plan.copy(deep=True)
     eligible = np.ones(plan.sizes["row"], dtype=bool)
     dof = np.zeros(plan.sizes["row"], dtype=int)
+    invalid_start = np.zeros_like(eligible)
+    unsupported = np.zeros_like(eligible)
+    if len(np.unique(channels)) != len(channels):
+        msg = "Duplicate acquired channels in fit input"
+        raise ValueError(msg)
     lookup = {int(c): i for i, c in enumerate(channels)}
     for gid in dict.fromkeys(plan.group_id.values.tolist()):
         rows = np.flatnonzero(plan.group_id.values == gid)
@@ -269,10 +334,18 @@ def screen_plan(  # noqa: PLR0913 -- measured plan, samples, identity, mask and 
             ci = lookup[channel]
             keep = np.zeros(frequency.shape[1], dtype=bool)
             for row in rows[plan.chan.values[rows] == channel]:
-                keep[int(plan.sample_start[row]) : int(plan.sample_stop[row])] = True
+                start, stop = int(plan.sample_start[row]), int(plan.sample_stop[row])
+                if not 0 <= start < stop <= len(keep):
+                    msg = "Fit plan segment outside the acquired samples"
+                    raise ValueError(msg)
+                keep[start:stop] = True
             keep &= mask[ci] & np.isfinite(signal[ci]) & np.isfinite(frequency[ci])
             keep &= frequency[ci] > 0
             frequencies.append(frequency[ci, keep])
+        if any(len(f) < MIN_WINDOW_SAMPLES or np.ptp(f) == 0 for f in frequencies):
+            unsupported[rows] = True
+            eligible[rows] = False
+            continue
         first = [
             int(np.flatnonzero(selected.resonator_id.values == r)[0])
             for r in resonators
@@ -302,11 +375,18 @@ def screen_plan(  # noqa: PLR0913 -- measured plan, samples, identity, mask and 
         )
         degrees = 2 * sum(map(len, frequencies)) - len(model.names)
         dof[rows] = degrees
-        eligible[rows] = degrees > 0
+        qr = 1 / (2 * selected.r_initial.values)
+        lo, hi = analysis.qr_bounds
+        invalid_start[rows] = not np.all(np.isfinite(qr) & (qr >= lo) & (qr <= hi))
+        eligible[rows] = (degrees > 0) & ~invalid_start[rows]
     plan["fit_eligible"] = ("row", eligible)
     plan["fit_residual_dof"] = ("row", dof)
     plan["fit_plan_status"] = (
         "row",
-        np.where(eligible, "eligible", "insufficient_residual_dof"),
+        np.select(
+            [unsupported, invalid_start, eligible],
+            ["insufficient_frequency_support", "initial_qr_out_of_bounds", "eligible"],
+            default="insufficient_residual_dof",
+        ),
     )
     return plan

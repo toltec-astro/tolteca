@@ -222,6 +222,7 @@ class SweepReduce(Step[SweepReduceConfig, SweepReduceContext]):
                 snap,
                 counter,
                 timestamps=timestamps,
+                response_repeats=block.meta.obs_type in {"targ", "targsweep", "tune"},
                 period=1 / block.meta.f_smp.to_value("Hz"),
             )
             signal = payload["I"].values + 1j * payload["Q"].values

@@ -282,6 +282,10 @@ class SweepCheckSummaryViz(PlotlyViz):
 def _status(step, data):
     if step.has_context(data) and not step.get_context(data).completed:
         return "failed"
+    if step.result_path() in data.children and data[step.result_path()].attrs.get(
+        "unavailable_reason"
+    ):
+        return "missing"
     return "available" if step.result_path() in data.children else "missing"
 
 

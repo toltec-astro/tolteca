@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 
 import numpy as np
-import xarray as xr  # noqa: TC002 -- Pydantic and Sphinx resolve annotations
+import xarray as xr
 from astropy.table import Table
 from pydantic import ConfigDict, Field, PrivateAttr, model_validator
 from tollan.accessor.xarray import ensure_datatree
@@ -194,6 +194,9 @@ class ModelFitConfig(StepConfig):
     power_setup : PowerSetupConfig or None, optional
         Independent acquired-comb power diagnostics and external references.
         None disables them. Requires recorded attenuation and the complete comb.
+    response_diagnostics : bool, optional
+        Save advisory local responses on Python Tune and target fits. Defaults
+        to true. An unavailable fit always retains the channel outcomes.
     fit_n_fwhm : float, optional
         Half-width of each candidate's sample window in its measured FWHM,
         default 2. Used only when constructing a plan from KidsFind.
@@ -222,6 +225,10 @@ class ModelFitConfig(StepConfig):
     analysis: KidsModelAnalysis | None = None
     quality: ModelFitQualityConfig = Field(default_factory=ModelFitQualityConfig)
     power_setup: PowerSetupConfig | None = None
+    response_diagnostics: bool = Field(
+        default=True,
+        description="Save advisory local responses on Python Tune and target fits.",
+    )
     fit_n_fwhm: float = Field(default=2.0, gt=0, allow_inf_nan=False)
     use_uncertainty: bool = True
     finding_alias: str | None = None
@@ -231,6 +238,18 @@ class ModelFitConfig(StepConfig):
     execution: Literal["seq", "thr", "omp"] = "seq"
     retain_processed: bool = False
     artifacts: ModelFitArtifacts = Field(default_factory=ModelFitArtifacts)
+
+    @classmethod
+    def beam_commissioning(cls):
+        """Explicit historical Python analysis settings, including extended Q bounds."""
+        return cls(
+            analysis=KidsModelAnalysis(
+                nonlinear=True,
+                a_nl_max=20.0,
+                gain_family="affine",
+                qr_bounds=(500.0, 200000.0),
+            )
+        )
 
     @model_validator(mode="after")
     def validate_execution(self):
@@ -343,18 +362,42 @@ class ModelFit(Step[ModelFitConfig, ModelFitContext]):
             from ._model_fit import fit_python  # noqa: PLC0415 -- step-config cycle
 
             result = fit_python(block, context.config, context._plan)
-            report = calibration_report(
-                result.kids.model_fit, block, quality=result["quality"].dataset
-            )
-            _validate_report(report)
-            _validate_binding(report, block)
-            data["tlaloc_kids_model"] = TlalocKidsModel.from_table(report).data
-            stream = StringIO()
-            report.write(stream, format="ascii.ecsv")
+            from .tone_response import response_table  # noqa: PLC0415
+
             context.artifacts = ArtifactContext()
-            context.artifacts.add(
-                context.config.artifacts.model, stream.getvalue().encode()
-            )
+            report = None
+            if "unavailable_reason" not in result.attrs:
+                report = calibration_report(
+                    result.kids.model_fit, block, quality=result["quality"].dataset
+                )
+                _validate_report(report)
+                _validate_binding(report, block)
+                stream = StringIO()
+                report.write(stream, format="ascii.ecsv")
+                context.artifacts.add(
+                    context.config.artifacts.model, stream.getvalue().encode()
+                )
+            if report is None or (
+                context.config.response_diagnostics
+                and block.meta.obs_type in {"targ", "targsweep", "tune"}
+            ):
+                response = response_table(block, result, report=report)
+                result["response"] = xr.Dataset(
+                    {
+                        key: ("chan", np.asarray(response[key]))
+                        for key in response.colnames
+                    },
+                    attrs=dict(response.meta),
+                )
+                stream = StringIO()
+                response.write(stream, format="ascii.ecsv")
+                context.artifacts.add(
+                    context.config.artifacts.response, stream.getvalue().encode()
+                )
+            if report is not None:
+                data["tlaloc_kids_model"] = TlalocKidsModel.from_table(report).data
+            elif "tlaloc_kids_model" in data.children:
+                del data["tlaloc_kids_model"]
             data[cls.result_path(alias=context.config.alias)] = result
             return
         if block.meta.obs_type == "vna":
@@ -416,7 +459,10 @@ class ModelFit(Step[ModelFitConfig, ModelFitContext]):
         from ._reduction import select_block  # noqa: PLC0415
 
         scope = select_block(data, block).tree
-        return scope[cls.result_path(alias=alias)].kids.model_fit
+        node = scope[cls.result_path(alias=alias)]
+        if "unavailable_reason" in node.attrs:
+            raise KeyError(node.attrs["unavailable_reason"])
+        return node.kids.model_fit
 
     @classmethod
     def peak_links(

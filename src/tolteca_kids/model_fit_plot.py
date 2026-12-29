@@ -67,6 +67,8 @@ class ModelFitPlot(Step[ModelFitPlotConfig, ModelFitPlotContext]):
         """
         config = context.config
         path = ModelFit.result_path(alias=config.model_fit_alias)
+        if path in data.children and data[path].attrs.get("unavailable_reason"):
+            return
         if path not in data.children or "quality" not in data[path].children:
             context.failures.append(
                 StepFailure(

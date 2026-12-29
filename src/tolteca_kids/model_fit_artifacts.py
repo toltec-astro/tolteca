@@ -45,6 +45,18 @@ class ModelFitTable(ArtifactSpec[bytes]):
         return [ArtifactFile(target, "ecsv", name="model")]
 
 
+class ToneResponseTable(ArtifactSpec[bytes]):
+    """Advisory measurement outcomes, independent of the calibration report."""
+
+    def write(self, data: bytes, *, path: Path) -> list[ArtifactFile]:
+        """Write one row per acquired channel, including unavailable ones."""
+        path.mkdir(parents=True, exist_ok=True)
+        target = path / "tone_response.ecsv"
+        with target.open("xb") as stream:
+            stream.write(data)
+        return [ArtifactFile(target, "ecsv", name="tone_response")]
+
+
 class KidscppFitFiles(ArtifactSpec[dict[str, bytes]]):
     """Native axis snapshots, command, log and optional processed sweep."""
 
@@ -84,6 +96,7 @@ class ModelFitArtifacts(ArtifactSpec[ArtifactContext]):
     for native fits, diagnostic file contents under ``kidscpp``'s spec.
     """
 
+    response: ToneResponseTable = Field(default_factory=ToneResponseTable)
     model: ModelFitTable = Field(default_factory=ModelFitTable)
     kidscpp: KidscppFitFiles = Field(default_factory=KidscppFitFiles)
 

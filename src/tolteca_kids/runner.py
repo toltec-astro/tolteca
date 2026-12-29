@@ -158,7 +158,7 @@ def _install_tones(working, kids, *, publication_tree=None):
         msg = "Tlaloc installation requires a sweep block"
         raise ValueError(msg)
     block = blocks[-1].tree
-    if not TonePrep.get_context(block).completed:
+    if not TonePrep.get_context(block).completed or "tlaloc" not in block.children:
         msg = "Tlaloc installation requires completed tone preparation"
         raise ValueError(msg)
     kids.tlaloc_output(block)

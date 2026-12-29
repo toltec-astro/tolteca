@@ -293,11 +293,14 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
             Read-only view. Keep its source open while accessing lazy arrays.
         """
         scope = data if "sweep" in data.children else select_block(data, block).tree
-        return KidsFindView(scope.children[cls.result_path(alias=alias)])
+        node = scope.children[cls.result_path(alias=alias)]
+        if "unavailable_reason" in node.attrs:
+            raise KeyError(node.attrs["unavailable_reason"])
+        return KidsFindView(node)
 
     @classmethod
     @timeit
-    def run(cls, data: xr.DataTree, context) -> None:  # noqa: PLR0915, C901
+    def run(cls, data: xr.DataTree, context) -> None:  # noqa: PLR0915, C901, PLR0912
         """Find resonances and save their grouping and matching diagnostics.
 
         Parameters
@@ -317,8 +320,27 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
         ctd = context.data
         ctd_sc = SweepCheck.get_context(data).data
 
+        def unavailable(reason):
+            # Keep a terminal scientific outcome, distinct from a failed step.
+            node = xr.DataTree()
+            node.attrs.update(unavailable_reason=reason, config=cfg.model_dump_json())
+            real = ctd_sc.sweep.I
+            channels = real.coords[real.dims[0]].values
+            node["outcomes"] = xr.Dataset(
+                {"status": ("chan", np.repeat(reason, len(channels)))},
+                coords={"chan": channels},
+            )
+            data[cls.result_path(alias=cfg.alias)] = node
+
+        status = ctd_sc.data_source.attrs.get("baseline_status", "available")
+        if status != "available":
+            unavailable(status)
+            return
+
         # Load sweep data from xr.DataTree (replaces MultiSweep in v2)
-        arrays = _extract_sweep_arrays(ctd_sc.sweep.data_source if ctd_sc is not None else data)
+        arrays = _extract_sweep_arrays(
+            ctd_sc.sweep.data_source if ctd_sc is not None else data
+        )
         n_chans = arrays.n_chans
         s21_f = arrays.frequency  # Quantity [n_chans, n_steps] Hz
         s21_data = arrays.S21 << u.dimensionless_unscaled  # complex Quantity
@@ -388,7 +410,8 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
         )
         d21_peak_info = d21_peaks.peaks
         if d21_peak_info is None:
-            raise ValueError("no peaks found in d21 data.")
+            unavailable("no_d21_peaks")
+            return
 
         # generate dark detector mask
         # this has to take into account the peak locations and scale
@@ -476,9 +499,11 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
         dp_f = d21_prior["x"]
 
         map_chan_dp = (
-            s21_f_min.to_value(u.Hz)[:, np.newaxis] <= dp_f.to_value(u.Hz)[np.newaxis, :]
+            s21_f_min.to_value(u.Hz)[:, np.newaxis]
+            <= dp_f.to_value(u.Hz)[np.newaxis, :]
         ) & (
-            dp_f.to_value(u.Hz)[np.newaxis, :] <= s21_f_max.to_value(u.Hz)[:, np.newaxis]
+            dp_f.to_value(u.Hz)[np.newaxis, :]
+            <= s21_f_max.to_value(u.Hz)[:, np.newaxis]
         )
 
         ctd.mask_baseline = SweepCheck.make_data_mask_from_unified(
@@ -539,7 +564,9 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
             y_orig = as21_ymax[ci] - peaks["y"]
             y_base_orig = as21_ymax[ci] - peaks["base"]
             y_db = peaks["y_db"] = 20.0 * np.log10(np.maximum(np.abs(y_orig), 1e-30))
-            base_db = peaks["base_db"] = 20.0 * np.log10(np.maximum(np.abs(y_base_orig), 1e-30))
+            base_db = peaks["base_db"] = 20.0 * np.log10(
+                np.maximum(np.abs(y_base_orig), 1e-30)
+            )
             peaks["height_db"] = base_db - y_db
             return r
 
@@ -553,7 +580,8 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
         )
         s21_peak_info = s21_peaks.peaks
         if s21_peak_info is None:
-            raise ValueError("no peaks found in S21 data.")
+            unavailable("no_s21_peaks")
+            return
 
         s21_Qrs = s21_peak_info["Qr"]
         s21_snrs = s21_peak_info["snr"]
@@ -625,6 +653,9 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
         )
         s21_detected = ctd.s21_detected = s21_peak_info[s21_mask_peak_detected]
 
+        if not len(d21_detected) and not len(s21_detected):
+            unavailable("no_candidates")
+            return
         # merge detection list
         if len(d21_detected) > 0:
             d21_detected["subdet"] = "d21"
@@ -704,12 +735,15 @@ class KidsFind(Step[KidsFindConfig, KidsFindContext]):
             return ns, vs
 
         def _agg_func_det(m, x, d, make_masked, **_kw):
-            (n_d21, n_s21), (
-                (f_d21, f_s21, f),
-                (Qr_d21, Qr_s21, Qr),
-                (snr_d21, snr_s21, snr),
-                (_, height_db_s21, _),
-                (height_d21, _, _),
+            (
+                (n_d21, n_s21),
+                (
+                    (f_d21, f_s21, f),
+                    (Qr_d21, Qr_s21, Qr),
+                    (snr_d21, snr_s21, snr),
+                    (_, height_db_s21, _),
+                    (height_d21, _, _),
+                ),
             ) = _agg_mean_by_subdet(
                 [
                     x,

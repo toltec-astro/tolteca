@@ -344,6 +344,13 @@ class TonePrep(Step[TonePrepConfig, TonePrepContext]):
         ValueError
             Finding is incomplete, metadata is missing, or no tones are prepared.
         """
+        if KidsFind.result_path() in data.children and data[
+            KidsFind.result_path()
+        ].attrs.get("unavailable_reason"):
+            # Never publish a stale tone list or fall back to another pass.
+            if "tlaloc" in data.children:
+                del data["tlaloc"]
+            return
         found = KidsFind.get_context(data)
         if not found.completed:
             msg = "Tone preparation requires completed KIDs finding"

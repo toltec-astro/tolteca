@@ -95,6 +95,10 @@ class KidsFindPlot(Step[KidsFindPlotConfig, KidsFindPlotContext]):
         None
             Missing finding results record a missing-input failure.
         """
+        if KidsFind.result_path() in data.children and data[
+            KidsFind.result_path()
+        ].attrs.get("unavailable_reason"):
+            return
         if (
             KidsFind.result_path() not in data.children
             or SweepCheck.result_path() not in data.children

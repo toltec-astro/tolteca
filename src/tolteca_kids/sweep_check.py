@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from enum import IntFlag, auto
 from typing import Annotated, Literal, cast
@@ -360,6 +361,8 @@ class _SweepCheckData:
     chunk_skew: npt.NDArray = field(default_factory=lambda: np.empty(0))
     chunk_kurtosis: npt.NDArray = field(default_factory=lambda: np.empty(0))
 
+    baseline_status: str = "available"
+    positive_chunks: int = 0
     swp_rms_med: float = 0.0
     swp_rms_rms: float = 0.0
     readout_power: xr.Dataset | None = None
@@ -420,7 +423,8 @@ def _extract_sweep_arrays(dt: xr.Dataset | xr.DataTree) -> _SweepArrays:
     Q_np = Q_da.to_numpy()  # [chan, sweep]
     S21_np = I_np + 1j * Q_np
     aS21_np = np.abs(S21_np)
-    aS21_db = 20.0 * np.log10(aS21_np)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        aS21_db = 20.0 * np.log10(aS21_np)
 
     # Production v2 uses the magnitude of the complex I/Q uncertainty.
     unc_I_da, unc_Q_da = view.unc_I, view.unc_Q
@@ -430,7 +434,8 @@ def _extract_sweep_arrays(dt: xr.Dataset | xr.DataTree) -> _SweepArrays:
     unc_I, unc_Q = unc_I_da.to_numpy(), unc_Q_da.to_numpy()
     uncertainty = unc_I + 1j * unc_Q
     sigma_abs = np.abs(uncertainty)
-    aS21_unc_db = 20 * np.log10(np.e) * np.abs(uncertainty / S21_np)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        aS21_unc_db = 20 * np.log10(np.e) * np.abs(uncertainty / S21_np)
     frequency_da = view.frequency
     if frequency_da is None:
         msg = "Sweep check requires absolute sweep frequencies"
@@ -615,13 +620,27 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
                 previous = SweepCheckView(scope[path])
                 if (
                     "network" in scope[path].children
+                    and "baseline_status" in scope[path].attrs
                     and "step_unc_outlier_n_sigma_min"
                     in previous.config.model_fields_set
                     and calculation_settings(previous.config)
                     == calculation_settings(cfg)
                 ):
                     continue
-            values = cls._compute(scope, cfg)
+            # Empty/constant channels have undefined moments. Keep their NaNs
+            # and the explicit baseline outcome even under warnings-as-errors.
+            with (
+                warnings.catch_warnings(),
+                np.errstate(divide="ignore", invalid="ignore"),
+            ):
+                for message in (
+                    "Mean of empty slice",
+                    "Degrees of freedom <= 0",
+                    "All-NaN slice encountered",
+                    "Precision loss occurred in moment calculation",
+                ):
+                    warnings.filterwarnings("ignore", message, RuntimeWarning)
+                values = cls._compute(scope, cfg)
             result = _make_check_result(values, ReducedSweepView(scope), cfg)
             scope[path] = result
         if path in selected.children:
@@ -744,7 +763,37 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
                 n_steps=n_steps,
             )
         )
-        d21_unified = cfg.d21_analysis.make_unified(d21_adapter)
+        if np.isfinite(S21).all():
+            d21_unified = cfg.d21_analysis.make_unified(d21_adapter)
+        else:
+            # A nonfinite endpoint breaks the batched polynomial edge fit.
+            # Preserve derivative estimates in contiguous measured intervals.
+            good = np.isfinite(S21).all(axis=1)
+            matched = np.full_like(S21, complex(np.nan, np.nan))
+            if good.any():
+                analysis = cfg.d21_analysis
+                matched[good] = analysis.compute_matched(
+                    S21[good],
+                    frequency.to_value(u.Hz)[good],
+                    smooth=analysis._smooth,
+                    method=analysis.method,
+                )
+            analysis = cfg.d21_analysis
+            for ci in np.flatnonzero(~good):
+                valid = np.isfinite(S21[ci])
+                edges = np.flatnonzero(np.diff(np.r_[False, valid, False]))
+                for start, stop in edges.reshape(-1, 2):
+                    if stop - start < max(2, analysis._smooth):
+                        continue
+                    matched[ci, start:stop] = analysis.compute_matched(
+                        S21[ci, start:stop],
+                        frequency[ci, start:stop].to_value(u.Hz),
+                        smooth=analysis._smooth,
+                        method=analysis.method,
+                    )
+            d21_unified = cfg.d21_analysis.make_unified(
+                d21_adapter, _d21_matched=xr.DataArray(matched)
+            )
         d21_data = ctd.d21 = d21_unified.u.quantity
         d21_frequency = ctd.d21_frequency = d21_unified.coords[
             d21_unified.dims[0]
@@ -937,16 +986,18 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
 
             d21_values = d21_data.to_value(u.Hz**-1)
             d21_data_baseline_value = np.copy(d21_values)
-            d21_data_baseline_value[(~d21_mask_baseline) | (d21_values == 0)] = np.nan
+            d21_data_baseline_value[
+                (~d21_mask_baseline) | (d21_values == 0) | ~np.isfinite(d21_values)
+            ] = np.nan
 
+            if not enabled.any():
+                d21_data_baseline_value[:] = np.nan
             _chunk_data = d21_data_baseline_value[d21_chunk_windows].copy()
             _all_nan = np.all(np.isnan(_chunk_data), axis=-1)
             # Avoid RuntimeWarning from nanmedian on all-NaN windows
             _chunk_data[_all_nan, 0] = 0.0
             d21_chunk_baseline_value = np.nanmedian(_chunk_data, axis=-1)
             d21_chunk_baseline_value[_all_nan] = np.nan
-            if np.all(np.isnan(d21_chunk_baseline_value)):
-                d21_chunk_baseline_value = np.zeros_like(d21_chunk_baseline_value)
             ctd.d21_chunk_baseline = d21_chunk_baseline_value << u.Hz**-1
 
             _chunk_data_rms = d21_data_baseline_value[d21_chunk_windows].copy()
@@ -956,15 +1007,24 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
                 mad_std(_chunk_data_rms, axis=-1, ignore_nan=True),
             )
             d21_chunk_baseline_rms[_all_nan] = np.nan
-            if np.all(np.isnan(d21_chunk_baseline_rms)):
-                d21_chunk_baseline_rms = np.full_like(d21_chunk_baseline_rms, 0.1)
-            m_pos = d21_chunk_baseline_rms > 0
-            d21_chunk_baseline_rms[d21_chunk_baseline_rms <= 0] = np.min(
-                d21_chunk_baseline_rms[m_pos]
+            ctd.positive_chunks = _normalize_baseline(
+                d21_chunk_baseline_value, d21_chunk_baseline_rms
             )
+            if not ctd.positive_chunks:
+                ctd.baseline_status = (
+                    "no_positive_sweep_baseline_rms"
+                    if enabled.any()
+                    else "no_enabled_channels"
+                )
+                ctd.d21_chunk_baseline_rms = d21_chunk_baseline_rms << u.Hz**-1
+                unavailable = np.full_like(d21_values, np.nan) << u.Hz**-1
+                ctd.d21_baseline = unavailable
+                ctd.d21_baseline_rms = unavailable
+                ctd.d21_detrended = unavailable
+                return ctd
             ctd.d21_chunk_baseline_rms = d21_chunk_baseline_rms << u.Hz**-1
 
-            m = ~(np.isnan(d21_chunk_baseline_value) | np.isnan(d21_chunk_baseline_rms))
+            m = np.isfinite(d21_chunk_baseline_rms)
             d21_f_chunks_Hz = d21_f_chunks.to_value(u.Hz)
             d21_baseline_value = np.interp(
                 d21_freq_Hz,
@@ -1103,13 +1163,32 @@ class SweepCheck(Step[SweepCheckConfig, SweepCheckContext]):
             raise ValueError(msg)
         y_med = median_filter(y, (1, medfilt_size))
         y_range = np.max(y_med, axis=-1) - np.min(y_med, axis=-1)
-        s_spike = (y - y_med) / y_range[:, np.newaxis]
+        scale = y_range[:, None]
+        s_spike = np.divide(
+            y - y_med,
+            scale,
+            out=np.zeros_like(y_med, dtype=float),
+            where=np.isfinite(scale) & (scale > 0),
+        )
         md_spike0 = np.abs(s_spike) >= height_frac_min
         logger.debug(f"found spike {md_spike0.sum()}/{md_spike0.size}")
         mc_range_small = y_range < y_range_min
         md_spike = md_spike0 & (~mc_range_small[:, np.newaxis])
         logger.debug(f"mask spike {md_spike.sum()}/{md_spike.size}")
         return md_spike, locals()
+
+
+def _normalize_baseline(level, scatter):
+    """Preserve the measured positive floor. Never synthesize a missing scale."""
+    usable = np.isfinite(level) & np.isfinite(scatter)
+    positive = usable & (scatter > 0)
+    count = int(positive.sum())
+    scatter[~usable] = np.nan
+    if count:
+        scatter[usable & ~positive] = scatter[positive].min()
+    else:
+        scatter[:] = np.nan
+    return count
 
 
 _RESULT_LAYOUT = {
@@ -1176,6 +1255,10 @@ def _make_check_result(values, sweep, config):  # noqa: C901, PLR0912 -- explici
     schema = mapper.schema
     result = xr.DataTree()
     result.attrs[mapper.get_name(schema.config)] = config.model_dump_json()
+    result.attrs.update(
+        baseline_status=values.baseline_status,
+        positive_baseline_chunks=values.positive_chunks,
+    )
     for name in _RESULT_ATTRS:
         result.attrs[mapper.get_name(getattr(schema, name))] = getattr(values, name)
     for group, fields in _RESULT_LAYOUT.items():

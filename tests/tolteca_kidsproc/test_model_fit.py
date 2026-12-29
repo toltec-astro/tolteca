@@ -433,3 +433,28 @@ def test_invalid_rational_seed_records_fallback_and_masks_keep_sample_positions(
     assert not invalid.fit_selected.item()
     assert not invalid.data_valid.item()
     assert np.isfinite(invalid.I_model.item())
+
+
+@pytest.mark.parametrize("family", ["affine", "delay"])
+@pytest.mark.parametrize("nonlinear", [True, False])
+def test_calibration_frequency_derivative(family, nonlinear):
+    source, plan = analysis_case()
+    result = KidsModelAnalysis(gain_family=family, nonlinear=nonlinear)(
+        source.kids.multi_sweep, plan
+    )
+    view = result.kids.model_fit
+    f = view.samples.frequency.values[::12]
+    if nonlinear:
+        view.fit["a_nl"].values[:] = 0.3
+
+    def evaluate(delta, *, derivative=False):
+        return evaluate_calibration(
+            view.data_source, "pair", 41, f + delta, derivative=derivative
+        )
+
+    np.testing.assert_allclose(
+        evaluate(0, derivative=True),
+        (evaluate(1) - evaluate(-1)) / 2,
+        rtol=1e-6,
+        atol=1e-11,
+    )
