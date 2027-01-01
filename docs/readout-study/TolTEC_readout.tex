@@ -1,0 +1,332 @@
+\documentclass[11pt,letterpaper]{article}
+\usepackage[letterpaper,top=0.86in,bottom=0.86in,left=0.88in,right=0.88in,headheight=15pt,headsep=15pt,footskip=30pt]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs,xcolor,fancyhdr,hyperref}
+\definecolor{ink}{HTML}{15334A}
+\definecolor{accent}{HTML}{00766D}
+\definecolor{slate}{HTML}{415D6E}
+\definecolor{ice}{HTML}{EDF6F4}
+\hypersetup{colorlinks=true,urlcolor=accent,linkcolor=accent,pdftitle={TolTEC readout calibration and drive power},pdfsubject={TolTECA v3 engineering review of VNA, Tune, DriveFit and comb preparation}}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{accent}\textbf{TolTEC}\quad\color{slate}Instrument commissioning}
+\fancyhead[R]{\small\color{slate}TolTECA v3\quad / \quad 1 January 2027}
+\fancyfoot[L]{\small\color{slate}Readout calibration and drive power\quad / \quad Engineering review}
+\fancyfoot[R]{\small\color{slate}\thepage\quad / \quad\pageref{last}}
+\renewcommand{\headrulewidth}{0.35pt}
+\setlength{\parindent}{0pt}\setlength{\parskip}{5pt}
+\setlength{\emergencystretch}{1.5em}
+\setlength{\abovedisplayskip}{5pt}\setlength{\belowdisplayskip}{5pt}
+\renewcommand{\arraystretch}{1.12}
+\newcommand{\page}[2]{\clearpage\phantomsection\pdfbookmark[1]{#2}{s#1}\textcolor{accent}{\small\bfseries #1\quad / \quad READOUT STUDY}\par\vspace{1pt}{\LARGE\bfseries\color{ink}#2\par}\vspace{1pt}}
+\newcommand{\subh}[1]{\par\vspace{2pt}{\large\color{accent}\bfseries #1\par}\nopagebreak}
+\newcommand{\note}[1]{\par\begingroup\setlength{\fboxsep}{9pt}\colorbox{ice}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\color{ink}#1}}\par\endgroup}
+\newcommand{\plot}[3]{\par\includegraphics[width=\linewidth]{figures/#1.pdf}\par\vspace{-3pt}{\small\color{slate}\textbf{Figure #2.} #3\par}}
+\newcommand{\med}{\operatorname{med}}
+\newcommand{\an}{a_{\mathrm{nl}}}
+\newcommand{\T}[1]{\par\begingroup\small\centering\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}#1@{}}\toprule}
+\newcommand{\E}{\bottomrule\end{tabular*}\par\endgroup}
+\newcommand{\rev}[1]{\href{https://github.com/toltec-astro/tolteca/commit/#1}{\texttt{#1}}}
+\begin{document}
+\pdfbookmark[0]{TolTEC readout calibration and drive power}{title}
+{\small\bfseries\color{accent}ENGINEERING REVIEW\quad / \quad OFFLINE REPLAY}\par\vspace{8pt}
+{\fontsize{29}{33}\selectfont\bfseries\color{ink}TolTEC readout calibration\\and drive power\par}
+\vspace{4pt}
+{\large\color{slate}From a wide frequency sweep to a science-ready tone comb\par}
+\vspace{9pt}
+\note{\textbf{Recommendation for review.} Accept the measurement diagnostics and test the optional phase optimizer on the instrument. Keep the existing gain model, fitting windows and operating powers as controls. Require new measurements before the predictive fitter or edge weighting can set detector powers.}
+
+\subh{What changed our conclusions}
+An abrupt gain change can appear at hundreds of frequencies in a wide sweep. Correcting only the affected search samples recovered 98.7\% of known frequencies in the principal injection test. The same detection rule would flag genuine resonances in a Tune.
+
+A good prediction of the local complex derivative can coexist with poorly determined resonator parameters. Narrow windows did well on a withheld Tune interval but nearly doubled the scatter in coupling quality factor across drive powers. A weak curvature term from a recent sweep improved repeatability modestly with the original windows.
+
+Optimizing phases alone freed a median 1.92\,dB of margin across 27 recorded combs after reserving room for peaks between samples. On network 11 (NW11), reducing just 13 high-frequency tones by 6\,dB released a further median of 0.47\,dB on the eight science combs tested. The highest-frequency group was surprisingly sensitive and merits protection.
+
+\subh{Reading guide}
+\T{lr}
+Question & Pages\\\midrule
+What happened in the wide sweeps, and when can a prior sweep help? & 2--5\\
+How well does the fitted model predict the science tone? & 6--8\\
+How should we track a detector and select its drive power? & 9--11\\
+What do phase optimization, detector noise and edge weights buy us? & 12--14\\
+Which code is under review, and what should we measure at the LMT? & 15\\\E
+
+\smallskip
+{\small\color{slate}The evidence combines archived observations, controlled injections and offline numerical experiments. Counts of channel visits include repeat observations. No hardware was changed, and no increase in astronomical mapping speed has been measured here. The software review covers the changes from \rev{77740e0} through \rev{eb977c8}.}
+
+\page{01}{The measurement chain}
+A kinetic inductance detector (KID) changes its resonant frequency and loss in response to illumination. TolTEC reads many KIDs simultaneously. A vector network analyzer (VNA) sweep locates candidate resonances. Target sweeps resolve the complex transmission near each candidate. DriveFit repeats the measurement at different drive powers. The final Tune establishes the local response needed to interpret the science timestream.
+
+Let \(z=I+iQ\) denote a complex readout sample. For probe \(k\) at a programmed offset \(b_k\) from the local oscillator (LO), sample \(j\) lies at
+\[
+ f_{kj}=f_{\rm LO}+b_k+\delta f_j .
+\]
+A single bad LO setting therefore appears at many radio frequencies (RF). Conversely, a disturbance fixed in RF moves between channels or LO settings as the comb changes. Compare signals in both coordinates.
+
+\subh{Power and clipping in the 2026 survey}
+The archive spans 10 January--4 September UTC, with 147 observations on 11 networks, 1,617 network sweeps in all. NW6 and NW10 are absent. On 27 dates all networks began at 10\,dB drive attenuation. We compared the first scan with the median of later scans on each date, keeping each date equally weighted. Lower drive attenuation generally means higher incident power for an unchanged comb. Sense attenuation was constant within each network.
+
+\T{lrrrr}
+Network & Later drive (dB) & Noise change (mdB) & Quieter dates & Later ADC hits\\\midrule
+NW2 & 6.50 & $-8.69$ & 27/27 & 0/115\\
+NW3 & 7.50 & $+1.95$ & 4/27 & 77/115\\
+NW7 & 7.25 & $+5.01$ & 11/27 & 0/115\\
+NW8 & 10.25 & $+10.65$ & 0/27 & 0/115\\
+NW9 & 7.00 & $+5.31$ & 12/27 & 115/115\\
+NW11 & 10.00 & $+0.19$ & 12/27 & 0/115\\
+NW12 & 8.50 & $-13.89$ & 24/27 & 0/115\\\E
+{\small\color{slate}Selected networks. Noise is the median channel uncertainty after spike removal in the common v2 replay (\texttt{bdfd43f}). One mdB equals 0.001\,dB. The last column counts later network sweeps with a rail hit in either snapshot. These comparisons are observational.}
+
+\subh{What an ADC snapshot can establish}
+Each sweep supplied two snapshots totaling 8,192 signed converter values. Decode the samples directly and count codes $-2048$ and $+2047$. On NW9 the initial scans had 29 such values and the later scans had 4,462. The elevated rail occupancy warrants a gain check before increasing power. Quiet snapshots cannot exclude brief excursions between them. Sweep noise, clipping, resonator counts and usable detector yield must remain separate measurements.
+
+\page{02}{Recovering candidate frequencies}
+Each 2026 VNA network sweep contains 1,000 probes at 491 LO settings, 2\,kHz apart. With a 980\,kHz span per probe, adjacent probes overlap. On NW7, observation 150794, two probes separated by 491\,kHz both showed abrupt drops at the same settings. Only one has the broad dip of interest in this interval.
+\plot{disturbance}{1}{Measured levels relative to each probe's median. Orange points mark settings selected by the entire network. The recurring structure across probes distinguishes the disturbance from a single resonance.}
+\subh{A statistic for wide sweeps}
+Let \(A_{kj}=20\log_{10}|z_{kj}|\). Take medians over valid measurements and enabled probes, first removing the level of each probe and then recentering the network trace.
+\[
+ M_j=\med_k\left(A_{kj}-\med_\ell A_{k\ell}\right),\quad
+ L_j=M_j-\med_\ell M_\ell,\qquad L_j<-0.4\,{\rm dB}.
+\]
+Group adjacent low settings. When the optional repair is requested, find two valid anchors on the same probe bracketing the interval. For a missing frequency \(f\) use
+\[
+ \widetilde z(f)=(1-w)z(f_a)+wz(f_b),\qquad
+ w=\frac{f-f_a}{f_b-f_a}.
+\]
+This interpolates the real and imaginary components in physical frequency. An interval touching an endpoint has no such pair. Retain its flag and leave it unrepaired.
+
+\note{\textbf{Search only.} Preserve the acquisition, uncertainty and gap mask. Use the interpolated trace for finding candidates. A subsequent measured target sweep must determine whether a real resonance is present. In 150794 the list fell from 2,192 to 159 candidates. There is no independent truth list for this particular sweep.}
+
+\page{03}{What the repair recovered}
+In the paired v3 archive run, 116 of 1,617 sweeps had low intervals, including 14 sweeps with an open edge. The other 1,501 returned identical frequencies, quality flags and noise, covering 668,139 candidates. The affected sweeps changed as follows.
+\T{lrrrr}
+Network & Sweeps & Before & After & Median count before / after\\\midrule
+NW4 & 58 & 58,048 & 30,439 & 1,119 / 524\\
+NW7 & 53 & 90,353 & 9,293 & 1,754 / 152\\
+NW8 & 2 & 1,493 & 721 & 746.5 / 360.5\\
+NW12 & 3 & 2,350 & 991 & 927 / 342\\\midrule
+All affected & 116 & 152,244 & 41,444 & \\
+\E
+\plot{candidates}{2}{Each point is one affected network sweep. Within 10\,kHz of any flagged frequency the count fell 94.4\%, from 118,192 to 6,584. Farther away it rose from 34,052 to 34,860. Dashed lines indicate equality.}
+\subh{Controlled recovery on NW7}
+We added measured disturbances to 94 clean sweeps and matched each candidate to at most one original frequency within 10\,kHz. Recovery rose from 20,253 to 25,139 of 25,483 (79.5 to 98.7\%). Unmatched detections fell from 127,530 to 410. Inside gaps, 1,722 of 1,792 were recovered. The original controls used an earlier build. On three repeated with \rev{9e65132}, recovery rose from 522 to 666 of 680.
+
+A common-mode correction recovered 23,549 and added 2,138 unmatched detections. Direct interpolation was the cleaner search input. At a 10\,kHz placement error, a separate NW7 test on 559 resonances recovered frequency and shape in 98.1\% of trials on shared samples and 92.4\% on shifted models with measured residuals.
+
+Separate tests removed consecutive samples. Three missing steps retained 337 of 342 within 10\,kHz, but only 288 within 2\,kHz. Eleven missing retained 303 and 176, respectively. An adjacent probe can improve localization at 2\,kHz. The advantage was smaller at 10\,kHz, a practical centering tolerance for the tested NW7 targets.
+
+In 49 real pairs, the median absolute count difference from a nearby clean scan fell from 673 to four. Frequency matches actually fell from 1,712 to 1,462 of 20,438. A later scan is an unreliable truth list when resonances move and long lists admit chance matches.
+
+\page{04}{How long can we reuse a VNA?}
+A previous sweep can be hours old. To separate elapsed time from resonator motion, fit the complex baseline in each VNA window with \(u=\Delta f/(176\,{\rm kHz})\),
+\[
+ H=B+A u+D u^2,\qquad C=D/B,\qquad
+ e_C=100\left|C_{\rm later}-C_{\rm earlier}\right|.
+\]
+This is the change in the quadratic contribution at the nominal window edge as a percentage of center gain. Reject flagged settings. Keep window centers 5--220\,MHz from band center and at least 500\,kHz from catalogued candidates in both sweeps. For a network predictor take separate medians of the real and imaginary parts.
+
+We use \(10^6|\med_i\log(f_{i,2}/f_{i,1})|\) in ppm for mutually matched candidates as a proxy for changes in loading. Optical power, temperature and readout conditions can all move the resonances. The proxy does not measure optical power in watts.
+\plot{curvature}{3}{All 2,737 qualifying network pairs with unchanged drive and sense attenuation and lags below 12 hours. Each cell is a median. Color scales differ. The longest matched lag was 8.62 hours. Pairs share endpoints.}
+\subh{The comparison with less reuse of observations}
+For 966 consecutive network pairs over 94 intervals on 28 UTC start dates, 271,717 windows qualified. The median network partial rank correlation of local discrepancy with displacement was $+0.438$ (95\% date bootstrap $+0.394$ to $+0.570$). The corresponding time correlation was $+0.182$ ($+0.042$ to $+0.321$). Each controls for the other predictor. We resampled whole dates 1,500 times. Intervals can cross midnight.
+
+For 284 consecutive network pairs at 2--4 hours, local mismatch was 0.2973\% versus 0.0285\% drift of the network coefficient. A stable median can still miss real frequency structure. In NW11--12 a local prediction beat the network median in 168 of 183 pairs. In NW0--5 it won just 22 of 542. NW7 favored local reuse in 35 of 38 cases below 100\,ppm and none of 29 above. Treat that split as exploratory. Avoid a universal age cutoff.
+
+\page{05}{The response at the science tone}
+For channel \(k\), let \(\mathcal J_k\) be its associated resonators, \(c_{kj}\) a complex coupling coefficient and \(r_j=1/(2Q_{r,j})\). The model in physical coordinates is
+\[
+ z_k(f)=G_k(f)\left[1-\sum_{j\in\mathcal J_k}
+ \frac{c_{kj}}{r_j(1+2i y_j)}\right],\qquad
+ G_k=H_{0,k}(1+C u_k^2)+H_{1,k}u_k,\quad u_k=\frac{f-f_{g,k}}{176\,{\rm kHz}} .
+\]
+Channels in a group share each component's \(f_r,Q_r,\an\). The complex linear coefficients describe its appearance in each probe. \(C=0\) gives the affine control. With subscripts suppressed, the nonlinear detuning and its local derivative obey
+\[
+ y_0=Q_r(f/f_r-1),\qquad y=y_0+\frac{\an}{1+4y^2},\qquad
+ \frac{dy}{dy_0}=\left[1+\frac{8\an y}{(1+4y^2)^2}\right]^{-1}.
+\]
+Follow the increasing-frequency branch. Near a fold, a small frequency error can strongly rotate or amplify the slope. On the weakly driven branch the feature at \(y=0\) lies at \(f_r(1-\an/Q_r)\). The fitted \(f_r\) describes zero drive. The historical BEAM commissioning bounds (\(500\le Q_r\le200{,}000,\ \an\le20\)) make old fits reproducible. The upper bound on \(\an\) has no role in choosing a target power.
+
+\subh{Testing the calibration}
+At the final science frequency interpolate both measured and modeled complex positions. Estimate slopes \(s\) by the same local quadratic fit within 2.55 LO steps. For a supported, nonzero measured derivative define
+\[
+ R_s=s_{\rm model}/s_{\rm data},\quad e_s=|R_s-1|,\qquad
+ {\rm severe}\ \Longleftrightarrow\ |R_s|\le0.5\ \text{or}\ |R_s|\ge2\ \text{or}\ |\arg R_s|\ge30^\circ .
+\]
+Record insufficient support separately. Store a row per acquired channel in \texttt{tone\_response.ecsv}, including frequency provenance, uncertainty, signal-to-noise ratio, local coverage, split-read agreement and the analytic derivative. A successful solve alone cannot establish a usable conversion from I/Q to frequency.
+
+\subh{Historical regression}
+Across 43 BEAM observations, 497 final passes contained 235,482 channel visits. The 495 comparable passes preserved calibration tables and group assignments. NW6 observations 143138 and 143458 lacked positive scatter and returned explicit failure status. Of 217,393 scored visits, 16,997 were severe. Of those, 14,765 were severe in both read halves and 7,269 agreed within 10\% between halves with complete local coverage. Among these, 1,264 had a zero calibration flag. The same samples contributed to these fits and scores. Page 8 tests prediction separately.
+
+\page{06}{When a Tune deserves a flag}
+The VNA level rule would identify low intervals in 1,891 of 3,018 Tune passes and 125 of 231 drive steps. Many tuned resonators move through their dips together. A common level minimum is therefore poor evidence for a bad LO setting.
+
+\subh{Two distinct signatures}
+In NW7 observation 150796 and both passes of 150797 a roughly 0.4\,dB excursion occurred at a $-172$\,kHz offset (693.328\,MHz LO), also implicated in VNA 150794. Omitting the suspect point improved 666 of 667 comparisons. The common LO is a plausible source. Timing alone cannot identify the component responsible.
+
+Separately, inspect 825--830\,MHz for radio interference. In the standout VNA 149353, the NW12 in-band ADC fraction reached 62\% versus at most 3.45\% in the comparison set. At 10 and 12\,dB in 151479, 40/51 and 30/51 probes exceeded eight times the median across probes of the 99th percentile absolute complex deviation from the dwell mean. In 151480 that count rose to 48/51, then fell to zero on both passes of 151481. NW8 in 151480 also varied within dwells. Log RF, LO, time and snapshot spectra passively before imposing a fixed veto.
+
+\subh{Experimental excursion test (R2)}
+Split alternating probes into halves of at least eight. Subtract the local trend from increments in log amplitude and wrapped phase. Reverse the sign of the exit step. Require the entry and exit in both halves to agree in sign and take the smallest magnitude. For 2\,kHz spacing warn at 0.040\,dB or \(0.15^\circ\) and exclude at 0.075\,dB or \(0.30^\circ\). For historical NW2 at 4\,kHz use \(0.40^\circ\) at both phase thresholds.
+
+Central injections of \(0.10\)\,dB or \(0.50^\circ\) of either sign gave 99.78\% and 98.73\% exclusion at 2\,kHz, falling to 62.1\% and 26.4\% at 4\,kHz. No natural warnings appeared in the historical roster. Fourteen probes on NW6 cannot support the split. Allowing one omitted spike with at least four bracketing samples for a linear slope added 1,159 scores, 126 severe, without losing any. With the solver fixed, all 495 comparable calibrations stayed identical.
+
+\subh{Separate solver trial (option D)}
+Constrain the driven feature within one initial linewidth, using the upward jump at high drive. After Ceres retries, try SciPy only after failure, rank loss or nonfinite output. Accept a finite full-rank solution of no worse cost. Of 174,120 groups, 388 triggered a retry and 195 changed. Failures among BEAM-accepted cases fell from 109 to 21. Eleven of the 88 newly scored cases were severe. Median elapsed time was 8.14\,s per network pass. Keep these experimental changes separate from diagnostic flags.
+
+\page{07}{Prediction with the center withheld}
+\subh{A first test of the curvature term}
+Across 13 observations, 10,452 tone records converged with all three gain prescriptions. Hiding the central five or six samples gave median slope errors of 7.656\% with affine gain, 7.223\% with the prior network VNA coefficient and 7.210\% with a fixed coefficient from VNA 148367 (10 January). Position errors relative to median training amplitude were 0.311\%, 0.272\% and 0.274\%. The fixed result suggests that a persistent instrumental shape accounts for much of the benefit.
+
+\subh{Full joint fits and the price of narrowing}
+Repeat the whole fit on final Tunes 148670, 151726 and 153482 for NW0--5, 7, 9 and 11. Keep NW8 and NW12 out of the comparison because of mirror tones. Five variants with and without a central mask give 270 network fits. Detection and grouping see the full acquisition. The fit then omits points within 2.55 steps of the science frequency. This tests conditional prediction within a Tune. Here position error is \(|z_{\rm model}-z_{\rm data}|/|z_{\rm data}|\).
+
+\T{lrrrr}
+Gain and window & Slope & Position & Scored & Without severe flag\\\midrule
+Affine, original & 10.01\% & 0.411\% & 12,736 & 11,429\\
+VNA, original & 9.66\% & 0.378\% & 12,729 & 11,433\\
+Affine, universal cap & 7.93\% & 0.255\% & 11,120 & 10,337\\
+VNA, universal cap & 7.76\% & 0.245\% & 11,116 & 10,337\\
+VNA, selective cap & 9.06\% & 0.314\% & 12,729 & 11,486\\\E
+{\small\color{slate}Medians use the 11,091 common scores. Counts use all 13,167 attempts. A score without a severe flag does not establish astronomical sensitivity.}
+
+The universal cap keeps planned points within \(88\)\,kHz of the probe. It lost 1,625 scores versus the original affine fit, including 579 multicomponent cases, while adding five. Selective narrowing requires a single segment in both group and channel, a feature within \(44\)\,kHz and 32 or more retained samples spanning the probe. On 12,724 records common to the two original fits and selective curvature, the respective slope medians were 10.37\%, 10.03\% and 9.45\%. The selective fit beat affine in all 27 visits.
+
+\note{\textbf{The parameters moved.} With the center restored, the 90th percentile change from affine in \(Q_r\) was 4.4\% for curvature alone and 18.7\% with selective narrowing. Absolute changes in \(\an\) were 0.012 and 0.060. Narrowing shifted 975 of 4,993 values by more than 0.05 relative to curvature alone. Test repeatability across powers before changing windows.}
+
+\page{08}{From a drive ladder to a power choice}
+Observations 148629, 150699 and 151479 each stepped through 4--16\,dB drive attenuation in 2\,dB increments. The archive ran from high to low power. We reversed only the processing order. Verify frequencies, masks, amplitudes, phases, digital scaling and sense settings before identifying a change in attenuation with a change in tone power.
+
+\subh{Follow the same physical component}
+Anchor the detection plan at 16\,dB. Keep neighboring components in the fit, even if they have no independent tone. Recompute quality masks at each power. Start from the preceding reliable \(Q\), coupling and drift-corrected \(f_r\), with \(\an\) multiplied by \(10^{2/10}=1.585\). Solve for fresh gain and leave parameters free. Retry independently if needed. Check identity using frequency, \(Q\), rival separation and fit quality. Preserve ambiguous matches. A second search at 14\,dB gained and lost 115 choices apiece at 12.5\% extra worker time.
+
+In relative drive \(d=-A_{\rm drive}\) for a fixed comb, require a stable start below 0.20, a rising adjacent bracket with two good responses and no later stable fall below target. For endpoint nonlinearities \(a_i,a_{i+1}\), interpolate in dB.
+\[
+ d_* =d_i+(d_{i+1}-d_i)\frac{0.20-a_i}{a_{i+1}-a_i}.
+\]
+Leave gaps and out-of-range targets unresolved. Across 110,236 measurements the ordinary complex selector gave 9,549 choices after stability checks. Applying stricter criteria gives the following comparison with phase DriveFit.
+
+\T{lrrrrr}
+Networks & Visits & Phase & Adjacent & Screened & Stayed below\\\midrule
+0--5 & 9,350 & 7,362 & 7,877 & 7,250 & 661\\
+7 & 937 & 544 & 634 & 535 & 188\\
+8 & 1,317 & 96 & 6 & 2 & 817\\
+9 & 1,342 & 760 & 783 & 551 & 328\\
+11--12 & 2,802 & 167 & 75 & 42 & 1,876\\\midrule
+All & 15,748 & 8,929 & 9,375 & 8,380 & 3,870\\\E
+
+Among the 3,870 below target, 907 lacked a reliable strongest-power measurement. Another 2,070 visits had uncertain reference associations. Neither category warrants a blind increase in power.
+
+Of 7,207 common selections, 6,251 requested less drive with complex fits. The overall median shift was $-0.87$\,dB. Removing the 10 and 12\,dB steps in 151479 erased 39 of 53 NW8 phase selections. A bad power level can dominate a decision.
+
+For 5,542 qualified historical second-pass Tunes, median absolute \(\an\) error was 0.04845 for phase, 0.01254 for independent complex fits and 0.01252 with warm starts. Only 737 were within 1\,dB of the proposal. Just 5 of 1,109 close pairs within two linewidths had such a test, none of 99 within one. Keep the phase reference. Median network runtime rose from 2.89 to 44.62\,s with predictive fits, reaching 110.28\,s.
+
+\page{09}{Physical consistency across drive powers}
+For the nine networks on page 8, compare five fits on the same components at the same stable powers. The original affine control supplied 189 network steps. Four variants added 756. Each used the 16\,dB detection plan and free fits with warm starts. Only recent VNAs were tested in this comparison.
+\T{rrrr}
+VNA & Age at first step (min) & DriveFit & Following Tune\\\midrule
+148625 & 10.08 & 148629 & 148631\\
+150695 & 11.20 & 150699 & 150701\\
+151475 & 8.67 & 151479 & 151481\\\E
+\subh{Repeatability of each tracked component}
+Define \(M(x)=\med|x-\med x|\), \(Q_c=1/(2\,\mathrm{Re}\,c)\) for positive coupling, \(P\propto10^{-A_{\rm drive}/10}\) and \(g=\an Q_c f_r/(P Q_r^3)\). Under constant transfer and device energy scale, \(g\) should be approximately constant. For each visit compute
+\[
+ S_Q=100 M(\ln Q),\qquad S_f=\frac{M(f_r)}{\med(f_r/Q_r)},\qquad
+ S_g=100\frac{M(g)}{\med(g)} .
+\]
+The error column tests the middle \(\an\) interpolated from its neighbors in linear power. True loading and dissipation can change \(Q_r\) and \(f_r\). Agreement across steps is one test of the model.
+
+\T{lrrrrrr}
+Gain and window & \(S_{Q_c}\) (\%) & \(S_{Q_r}\) (\%) & \(S_f\) & \(S_g\) (\%) & Error & Screened\\\midrule
+Affine, original & 1.036 & 0.644 & 0.02114 & 5.61 & 0.00474 & 8,360\\
+\textbf{VNA, original} & 1.004 & 0.616 & 0.02081 & 5.42 & 0.00464 & 8,400\\
+VNA, selective & 1.419 & 0.831 & 0.02380 & 6.22 & 0.00586 & 8,232\\
+VNA, universal & 1.941 & 1.109 & 0.02673 & 7.59 & 0.00736 & 7,069\\
+Affine, universal & 1.990 & 1.120 & 0.02665 & 7.62 & 0.00746 & 7,055\\\E
+{\small\color{slate}Medians across 9,144 visits with at least five stable powers. Positive median scaling was available for 8,383 and two or more valid triplets for 9,088. Screened counts use all 13,058 visits in this comparison, with its own eligibility checks.}
+
+Original-window curvature gained 111 choices and lost 71. Among 8,289 common choices the median absolute shift was 0.061\,dB. Only 17 shifted by over 1\,dB.
+
+\subh{Does the improvement transfer?}
+On 4,632 matched historical affine Tune estimates the absolute \(\an\) error favored affine (0.01493 versus 0.01623). For a separate test we matched isolated components uniquely within 50\,kHz, interpolated parameters in linear power and fit gain on 88--176\,kHz Tune wings. On 5,556 common central predictions, slope error fell from 36.83\% to 36.37\% and position error from 1.538\% to 1.520\% of wing amplitude. Large residuals remain. Retain the original windows and test curvature alongside affine.
+
+\page{10}{Where does NW11 lose response?}
+At 4\,dB attenuation the NW11 median fitted \(\an\) was 0.0425, 0.0314 and 0.0390 on the three ladders. The corresponding \(Q_r\) medians were 4,859, 4,452 and 4,978. The comparison on page 10 found only 23 screened NW11 crossings with original-window curvature. Changing the model alone is unlikely to solve the problem.
+
+For commanded tone power \(p_{\rm cmd}\), incident power \(P_{\rm inc}\) and characteristic energy \(E_*\), \href{https://arxiv.org/abs/1305.4281}{Swenson et al. (2013), equation 12} gives
+\[
+ \mathcal R=\frac{\an Q_c\,2\pi f_r}{2Q_r^3\,p_{\rm cmd}}
+ =\frac{P_{\rm inc}}{p_{\rm cmd} E_*}.
+\]
+\plot{response}{4}{NW11 at 4\,dB versus NW0--5 at 10\,dB. Compare medians in 50\,MHz bins relative to each LO and weight all 24 observation--bin differences equally. The sets contain 982 and 6,984 visits. Matching offsets leaves differences in absolute RF and detector band.}
+The median deficit shrinks from 12.90 to 5.78\,dB after accounting for \(Q_r,Q_c,f_r\). All 24 corrected differences are negative. Single-component fits give 5.82\,dB. Either forward loss or a different \(E_*\) can produce the deficit.
+
+Return signal-to-noise power divided by commanded power was lower by 7.1 and 2.0\,dB below and above the LO at 16\,dB attenuation, then higher by 2.5 and 8.5\,dB at 4\,dB. The reference scatter grows with drive. A fixed sense loss alone fits this pattern poorly. Measure calibrated power on both sidebands at the cryostat input.
+
+\note{\textbf{Budget before phase optimization.} Fixed parameters imply about 7.3\,dB more power from the 4\,dB setting to reach 0.20, leaving 3.3\,dB beyond zero attenuation. The last measured slope suggests 4.2\,dB short. These extrapolations and the cross-band deficit answer different questions. Keep a reversible 5--6\,dB high-linearity gain block as a contingency pending forward-path measurements and compression checks.}
+
+\page{11}{Recovering DAC margin with phases}
+Use the final active bins after masking, quantization and resolving duplicate writes. The 512\,MHz digital-to-analog converter (DAC) buffer has \(2^{21}\) samples. Even bins permit one period of \(N=2^{20}\) samples using halved signed indices \(m_k\). For interpolation factor \(h\), weights \(b_k\) and phases \(\phi_k\), define
+\[
+ x_n^{(h)}=\sum_k b_k e^{i(\phi_k+2\pi m_k n/(hN))},\quad
+ B_h=\max_n|x_n^{(h)}|,\quad
+ {\rm PAPR}_h=\frac{B_h^2}{\sum_k b_k^2}.
+\]
+One voltage factor \(s\) scales both quadratures. Then \(p_{{\rm cmd},k}\propto s^2 b_k^2 10^{-A_{\rm drive}/10}\). Independent I/Q gains would introduce a conjugate image of relative amplitude \(|g_I-g_Q|/(g_I+g_Q)\). Check the emitted spectrum for other sources of images even with common scaling.
+
+\subh{A bounded search}
+Minimize \(\beta^{-1}\log\sum_n \exp(\beta |x_n^{(4)}|^2)\) with an analytic FFT gradient. If \(w_n\) are the normalized exponential weights and \(v_k=b_ke^{i\phi_k}\), the phase gradient is \(2\,{\rm Im}\{v_k^*\,{\rm FFT}(w x)_{m_k}\}\). Use single-precision transforms and L-BFGS for up to 20, 16 and 12 iterations at \(\beta=2.5,8,24\). Retain the best observed peak. Recheck in double precision and replace the input only if \(B_8\) drops and \(B_1\) does not rise.
+\plot{phases}{5}{Each point is a comb, each diamond a median. Usable margin is \(20\log_{10}(B_{1,\rm old}/B_{8,\rm new})\). The 32-draw sampled winner worsened the dense peak on 10 of 27 combs.}
+After export and readback, all 27 dense peaks improved. The median dense-to-dense drop was 2.476\,dB. The usable margin was 1.919\,dB (1.389--2.468), including 2.053\,dB on NW11 at the median. These gains overlap. At unchanged requested powers the largest reconstructed peak was 0.99823 full scale and median preparation took 3.90\,s. Integer encoding and analog headroom still require measurement.
+
+\page{12}{Which edge tones are worth protecting?}
+\subh{Validate the loopback tables first}
+All 13 configured controller links point to the March 4, 2024 \texttt{no\_ss} set. Use the designated copy for NW0--6 on the first controller and NW7--12 on the second. Other copies differed by up to 0.31, 3.12 and 4.29\,dB on NW3, NW6 and NW12. Only one copy was present for NW8. The selected tables passed 13,000 points through the fallback and reproduced all 13,058 DriveFit amplitudes to within 0.0004\,dB at absolute RF. Preserve calibrated targets and apply no second loopback correction.
+
+On NW11, offsets of at least 220\,MHz in magnitude accounted for 4.82\% of tones but 17.41\% of squared voltage. The 0.83\,dB implied by deleting that power at fixed crest factor ignores the change in waveform. The first decision is which detectors can afford lower drive.
+
+\plot{noise}{6}{NW11 beammap medians by offset from the LO, with diamonds for medians across observations. Noise-equivalent flux density (NEFD) is relative to each map's interior, \(|\Delta f|<200\)\,MHz. Lower is better. One low-edge ratio lies off scale.}
+\subh{Compare sensitivity with loaded quality factor}
+Across 60 matched network visits with both extreme edges represented, low-frequency \(Q_r\) was higher in all 60. Lower-edge noise before calibration was lower in 56, calibrated NEFD in 38 and map noise relative to signal in 25. The median low/high \(Q_r\) ratio was 1.80. Use measured sensitivity to decide which tones to protect.
+
+Pooling good visits in 19 NW11 maps, the low shoulder ($-220$ to $-200$\,MHz) had \(Q_r=6{,}497\) and relative NEFD 0.86. The highest group (\(\ge+230\)\,MHz) had \(Q_r=3{,}708\) and NEFD 0.80. Its neighbor at \(+210\) to \(+230\)\,MHz had \(Q_r=3{,}954\) and NEFD 1.14. The two upper groups beat and trailed the interior, respectively, in 17/19 maps each. Eight maps motivated the selection. The signs held in ten and nine of the other eleven. All 254 visits in the proposed interval passed beammap flags and their relative map noise was 1.02. Avoid dropping these detectors.
+
+\page{13}{Reweight NW11 only as a controlled trial}
+Keep the loopback table fixed. Multiply selected voltages by \(10^{-d/20}\) for a relative power reduction of \(d\)\,dB. Start each pair from identical phases and reoptimize both combs. For unchanged tones the available extra power in dB is
+\[
+ \Delta=20\log_{10}\frac{B_{8,\rm full}}{B_{8,\rm modified}},\qquad
+ \frac{p'_k}{p_k}=10^{(\Delta-d_k)/10}
+ \quad\text{if all margin is spent.}
+\]
+Reject negative gains. This comparison uses 456 loopback and 106 science-file searches, plus 12 empty selections. A separate \(16\times\) check on 66 NW11 waveforms found no larger peak within numerical precision.
+\plot{edge}{7}{Eight actual final NW11 science combs per rule. Reductions are 6\,dB unless specified. The reference already has optimized phases. The corresponding three loopback combs gave 0.478, 0.409 and 0.468\,dB for the 6\,dB narrow interval.}
+\subh{Start with thirteen tones}
+At the observed 726.195\,MHz LO, use \(936.195\le f<956.195\)\,MHz. Recompute the \(+210\) to \(+230\)\,MHz selection at each retune. Its mean share of existing sensitivity weight was 2.03\%, using \(w_k=\min[4,({\rm NEFD}_{\rm int}/{\rm NEFD}_k)^2]\) for good detectors and zero otherwise. The weight measures exposure to the change. The noise after reweighting is unknown.
+
+Median margins of 0.30 and 0.47\,dB give 7.3\% and 11.5\% more power on untouched tones if fully used. At 6\,dB reduction the selected tones still lose 5.53\,dB. Cutting both extreme edges returns 0.65\,dB but touches 5.16\% of weight. Gains cannot transfer between networks.
+
+\note{\textbf{Extrapolation only.} With fixed resonator parameters, zero attenuation and full redistribution on 1,161 qualified visits, phase optimization alone projects median \(\an=0.143\) with 325 at or above 0.20. The 3 and 6\,dB trials project 0.150 and 0.153, with 356 and 385 above or at target. The latter gains 75 and loses 15. An overdriven detector also counts. These are not yield estimates.}
+
+\page{14}{Review scope and the next LMT test}
+\subh{What the code changes}
+Review individual peak guards, sweep quality and optional VNA interpolation (\rev{ffd78c0}, \rev{9e65132}), explicit unavailable results and passive response tables (\rev{a4d5208}, \rev{2c9eeee}), then sparse group checks, band diagnostics and optional phase refinement (\rev{a02261f}, \rev{eb977c8}). Keep the measured arrays, masks and reasons. Native DriveFit carries per-power repeat diagnostics, including counts, cadence and snapshot checks, independently of power selection. An unavailable bank cannot supply a replacement tone list. A response warning does not automatically reject a detector.
+
+The finder retains \texttt{repair\_vna=False} by default. Continuous mode starts from the supplied vector with zero random pretrials unless explicitly requested. Save the initial phases for repeatability. To opt in under the sweep workflow use
+\begin{verbatim}
+tone_prep:
+  enabled: true
+  phase_optimization:
+    continuous: true
+\end{verbatim}
+The new excursion mask, solver retries, gain curvature, window experiments, predictive DriveFit selection and edge weights remain research comparisons. Keep current operating defaults. Review the emitted-bin ownership and normalization wherever the comb changes.
+
+\subh{An observing sequence that can settle the decision}
+\textbf{1. Verify the chain.} Compare archived and optimized phases at equal per-tone power. Check attenuation readback, spectrum, mirror tones, converter rails, amplifier compression, noise and duration. Establish the available forward power with a calibrated measurement before adding hardware.
+
+\textbf{2. Move attenuation.} On NW11 hold phases and loading steady. Compare drive/sense pairs \(6/4\to4/6\to4/4\to6/4\)\,dB. The first change predicts a factor 1.585 in \(\an\) at similar ADC levels for fixed device parameters. The second changes only sense attenuation. Watch upstream compression separately.
+
+\textbf{3. Compare sensitivity.} Repeat full weight, 3\,dB reduction, full weight with independent phase solutions and fresh Tunes. Hold interior targets fixed first, then test redistribution separately. Record calibrated noise, total inverse variance, valid count, \(\an\), loading and spectra. Proceed to 6\,dB only after checking for losses.
+
+\textbf{4. Validate difficult pairs.} A joint sweep can separate two dips even when one complex science sample cannot determine two independent frequency and loss changes. On seven Neptune maps a cut at 0.6 mean linewidth would cost about 0.52, 0.41 and 0.26\% of estimated weight at 1.1, 1.4 and 2.0\,mm. Including possible hidden neighbors raises these to 2.08, 1.57 and 1.35\%. Check independent beam responses before imposing a cut.
+
+\label{last}
+\end{document}

@@ -323,6 +323,9 @@ database or orchestration service.
 
 ## Sweep quality and VNA finding
 
+See the [readout study](readout-study/README.md) for the commissioning
+results, numerical comparisons and proposed LMT checks.
+
 Use an individual block after reduction. The acquisition, the reduced sweep
 and the checked copy have different roles. A Tune has separate blocks for
 its passes. Every DriveFit input is assessed separately.

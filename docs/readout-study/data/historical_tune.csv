@@ -1,0 +1,5 @@
+sample,visits,phase_error,independent_error,predictive_error,predictive_closer,multi_at_16,below_two_widths_16,below_one_width_16
+all matched,5542,0.0484515881,0.012538772,0.0125180037,4537,667,75,9
+screened,3713,0.0649492848,0.0167076137,0.0166175259,3015,362,19,0
+within 1 dB,737,0.0532682079,0.0200277544,0.0201540169,528,102,5,0
+within 1 dB and phase selection,659,0.0504861523,0.0199362859,0.0200307056,473,87,4,0
