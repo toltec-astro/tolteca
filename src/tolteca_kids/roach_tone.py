@@ -647,7 +647,7 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
     phases,
     mask=None,
     *,
-    trials=32,
+    trials=None,
     continuous=False,
     seed=None,
     sample_rate=DAC_SAMPLE_RATE,
@@ -662,9 +662,9 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
         initial phases in radians. Amplitudes and frequencies remain fixed.
     mask : array-like of bool or None, optional
         Enabled tone rows; None enables all rows.
-    trials : int, optional
-        Number of random candidates after the initial vector, default 32.
-        Zero skips the random search.
+    trials : int or None, optional
+        Random candidates after the initial vector. None selects zero in
+        continuous mode and 32 for random search alone.
     continuous : bool, optional
         Refine the sampled winner at 4x resolution. Require improvement at
         8x resolution without worsening the supplied vector at DAC samples.
@@ -695,6 +695,8 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
     if phases.shape != active.shape or not np.isfinite(phases).all():
         msg = "Tone phases must be finite and aligned with frequencies"
         raise ValueError(msg)
+    if trials is None:
+        trials = 0 if continuous else 32
     if not isinstance(trials, int) or trials < 0:
         msg = "Phase trials must be a nonnegative integer"
         raise ValueError(msg)

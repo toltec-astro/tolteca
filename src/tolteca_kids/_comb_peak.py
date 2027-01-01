@@ -9,11 +9,11 @@ from scipy.optimize import minimize
 SEARCH_GRID = 4
 VERIFY_GRID = 8
 # A progressively sharper smooth maximum keeps the total FFT budget bounded.
-_STAGES = ((2.5, 23), (8.0, 22), (24.0, 18))
+_STAGES = ((2.5, 20), (8.0, 16), (24.0, 12))
 
 
-def _wave(bins, coefficients, size):
-    spectrum = np.zeros(size, complex)
+def _wave(bins, coefficients, size, *, dtype=np.complex128):
+    spectrum = np.zeros(size, dtype=dtype)
     spectrum[bins] = coefficients
     samples = ifft(spectrum, overwrite_x=True)
     samples *= size
@@ -23,15 +23,19 @@ def _wave(bins, coefficients, size):
 def _objective(theta, beta, bins, amplitude, size):
     """Return smooth maximum power, phase gradient and actual peak power."""
     coefficients = amplitude * np.exp(1j * theta)
-    samples = _wave(bins, coefficients, size)
+    # Use smaller FFT buffers during optimization only. The acceptance check
+    # below recomputes both waveforms from the double-precision coefficients.
+    samples = _wave(bins, coefficients, size, dtype=np.complex64)
     power = samples.real**2 + samples.imag**2
-    peak = power.max()
-    # Underflow in the negligible tail is harmless.
-    with np.errstate(under="ignore"):
-        weights = np.exp(beta * (power - peak))
+    peak = float(power.max())
+    # Exclude weights below exp(-25) relative to the peak. Accumulate the
+    # remaining weights in double precision, including tied maxima.
+    active = power > peak - 25 / beta
+    weights = np.exp(beta * (power[active].astype(float) - peak))
     total = weights.sum()
-    samples *= weights / total
-    gradient = 2 * (coefficients.conj() * fft(samples, overwrite_x=True)[bins]).imag
+    weighted = np.zeros_like(samples)
+    weighted[active] = samples[active] * (weights / total)
+    gradient = 2 * (coefficients.conj() * fft(weighted, overwrite_x=True)[bins]).imag
     return float(peak + np.log(total) / beta), gradient, float(peak)
 
 
@@ -60,7 +64,7 @@ def _refine(bins, amplitude, theta, period):
             args=(beta,),
             method="L-BFGS-B",
             jac=True,
-            options={"maxiter": iterations, "maxls": 10},
+            options={"maxiter": iterations, "maxls": 8},
         )
     return chosen % (2 * np.pi)
 

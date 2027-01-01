@@ -568,17 +568,22 @@ tone_prep:
   enabled: true
   phase_optimization:
     continuous: true
-    trials: 0
 ```
 
-Positive `trials` (default 32) run the sampled random search before continuous
-refinement. Set both the phase generator and trial seeds for reproducible
-random phases. Recompute for the final ordered comb whenever frequencies,
-coefficients or masks change.
+Continuous mode defaults to zero random trials. Positive `trials` explicitly
+request a sampled random search before refinement. With continuous mode
+disabled, a configured random search still defaults to 32 trials. Set both the
+phase generator and trial seeds for reproducible random phases. Recompute for
+the final ordered comb whenever frequencies, coefficients or masks change.
 
-Continuous mode minimizes a smooth approximation to maximum complex power
-at 4× interpolation. It checks the input, random winner if any, and refined
-candidate at 8×. Only a reduction of the 8× peak without an increase at DAC
+Continuous mode uses three L-BFGS stages of at most 20, 16 and 12 iterations
+(48 total). Each stage sharpens a smooth maximum of complex power on the 4×
+grid. Line searches can evaluate the waveform more than once per iteration.
+The search uses single-precision FFTs, double-precision phases and a
+double-precision sum of exponential weights within 25 log units of the peak.
+The best observed 4× peak supplies the refined candidate. A separate
+double-precision calculation checks the input, optional random winner and
+refined candidate at 8×. Only a reduction of the 8× peak without an increase at DAC
 samples can replace the input. Both grids use the signed, quantized frequencies
 of the final positive bin owners. The original vector remains eligible.
 The attenuation limit uses the larger checked peak even if no phase changes.
@@ -594,6 +599,12 @@ Read the preparation dataset or the metadata of `tone_power.ecsv`.
 power divided by mean power. `tone_crest_factor_8x_initial` and
 `tone_crest_factor_8x` are populated for continuous mode. `dac_peak` and
 `tone_peak_checked` are sampled and checked voltage fractions after scaling.
+
+When using a controller LUT, point `tone_amps_lut_root` at the directory
+containing `toltecN/amps_correction_lut.csv`. Follow each network's configured
+link when assembling an offline copy. These files contain relative voltage
+amplitudes against absolute RF frequency in Hz. Phase refinement uses the
+final assigned amplitudes and never applies an additional LUT correction.
 
 Every prepared comb and requested acquired-comb power diagnostic includes
 `tone_band_limits_hz` and `tone_band_summary`. Each region records count,

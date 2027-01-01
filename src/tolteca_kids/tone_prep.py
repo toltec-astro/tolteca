@@ -210,8 +210,8 @@ class TonePhaseOptimizationConfig(FrozenBaseModel):
     Parameters
     ----------
     trials : int, optional
-        Random candidates in addition to the supplied phases, default 32.
-        The supplied phases remain eligible. Use zero for continuous search alone.
+        Random candidates in addition to the supplied phases. Defaults to zero
+        with continuous refinement and 32 for random search alone.
     continuous : bool, optional
         Refine the best sampled phases and include intersample peaks in the
         drive attenuation limit. Disabled by default.
@@ -220,7 +220,9 @@ class TonePhaseOptimizationConfig(FrozenBaseModel):
     """
 
     continuous: bool = False
-    trials: int = Field(default=32, ge=0)
+    trials: int = Field(
+        default_factory=lambda data: 0 if data["continuous"] else 32, ge=0
+    )
     seed: int | None = None
 
     @model_validator(mode="after")

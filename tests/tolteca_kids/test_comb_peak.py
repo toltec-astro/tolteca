@@ -7,7 +7,7 @@ import pytest
 import xarray as xr
 from astropy.table import QTable
 
-from tolteca_kids._comb_peak import _objective
+from tolteca_kids import _comb_peak
 from tolteca_kids._model_fit import screen_plan
 from tolteca_kids.power_setup import (
     _close_tone_power,
@@ -26,19 +26,69 @@ from tolteca_kids.tone_prep import TonePowerArtifact, TonePrepConfig
 from tolteca_kidsproc.analysis import KidsModelAnalysis
 
 
-def test_signed_fft_gradient():
+@pytest.mark.parametrize("beta", [2.5, 8.0, 24.0])
+def test_signed_fft_gradient(beta):
     bins = np.array([-15, -8, 3, 6, 14])
     a = np.linspace(1, 2, len(bins))
     a /= np.linalg.norm(a)
     theta = np.array([0.3, 0.9, -0.2, 0.8, 0.5])
-    args = (8.0, bins, a, 128)
-    _, gradient, peak = _objective(theta, *args)
-    time = np.arange(128) / 128
-    direct = np.exp(2j * np.pi * np.outer(time, bins)) @ (a * np.exp(1j * theta))
-    assert peak == pytest.approx(np.max(abs(direct)) ** 2)
-    for value, step in zip(gradient, np.eye(len(theta)) * 1e-6, strict=True):
-        delta = _objective(theta + step, *args)[0] - _objective(theta - step, *args)[0]
-        assert value == pytest.approx(delta / 2e-6, abs=1e-7)
+    value, gradient, peak = _comb_peak._objective(theta, beta, bins, a, 128)
+    basis = np.exp(2j * np.pi * np.outer(np.arange(128) / 128, bins))
+
+    # Differentiate a direct double-precision sum, independent of the FFT
+    # and weight truncation in the mixed-precision search.
+    def reference(phases):
+        power = abs(basis @ (a * np.exp(1j * phases))) ** 2
+        return np.logaddexp.reduce(beta * power) / beta, power.max()
+
+    np.testing.assert_allclose([value, peak], reference(theta), rtol=1e-6)
+    for derivative, step in zip(gradient, np.eye(len(theta)) * 1e-6, strict=True):
+        delta = reference(theta + step)[0] - reference(theta - step)[0]
+        assert derivative == pytest.approx(delta / 2e-6, abs=2e-5)
+
+
+def test_continuous_budget_and_defaults(monkeypatch):
+    def config(**settings):
+        return TonePrepConfig(phase_optimization=settings).phase_optimization
+
+    assert config().trials == 32
+    assert config(continuous=True).trials == 0
+    assert config(continuous=True, trials=7).trials == 7
+    with pytest.raises(ValueError, match="positive trials"):
+        config(trials=0)
+    calls = []
+    minimize = _comb_peak.minimize
+
+    def record(*args, **kwargs):
+        calls.append(kwargs["options"]["maxiter"])
+        return minimize(*args, **kwargs)
+
+    monkeypatch.setattr(_comb_peak, "minimize", record)
+    f = np.arange(1, 9) * 8e6
+    args = (f, np.ones(len(f)), np.zeros(len(f)))
+    a = optimize_tone_phases(*args, continuous=True, lut_size=128)
+    assert calls == [20, 16, 12]
+    b = optimize_tone_phases(*args, continuous=True, trials=0, lut_size=128)
+    np.testing.assert_array_equal(a.phases, b.phases)
+    random = optimize_tone_phases(*args, seed=5, lut_size=128)
+    explicit = optimize_tone_phases(*args, trials=32, seed=5, lut_size=128)
+    np.testing.assert_array_equal(random.phases, explicit.phases)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_veto_tradeoff_between_sampled_and_dense_peak(monkeypatch, reverse):
+    bins = np.array([-15, -10, -3, 9, 14])
+    # A has the lower 8x peak, B has the lower DAC sample peak.
+    a = np.array([2.51, 4.51, 1.76, 0.52, 6.09])
+    b = np.array([0.85, 4.72, 2.14, 2.19, 2.17])
+    initial, other = (b, a) if reverse else (a, b)
+    monkeypatch.setattr(_comb_peak, "_refine", lambda *_: other)
+    chosen, source, before, after = _comb_peak.guarded_search(
+        (2 * bins) % 64, np.ones(5) / np.sqrt(5), initial, initial, 64
+    )
+    np.testing.assert_array_equal(chosen, initial)
+    assert source == "initial"
+    assert before == after
 
 
 def test_continuous_closure_and_signed_interpolation():
@@ -106,9 +156,7 @@ def test_bands_include_boundaries_and_count_only_final_writers():
 
 
 def test_prepared_artifact_round_trip(tmp_path):
-    cfg = TonePrepConfig(
-        phase_optimization={"continuous": True, "trials": 0}, dac={"lut_size": 128}
-    )
+    cfg = TonePrepConfig(phase_optimization={"continuous": True}, dac={"lut_size": 128})
     f = np.arange(-3, 4) * 8e6
     tones = xr.Dataset(
         {
@@ -121,6 +169,7 @@ def test_prepared_artifact_round_trip(tmp_path):
         tones, cfg, np.full(len(f), -35.0), np.full(len(f), "drive_fit"), xr.Dataset()
     )
     assert product.attrs["tone_phase_source"] == "continuous"
+    assert product.attrs["tone_phase_optimization"]["trials"] == 0
     assert product.attrs["tone_peak_checked"] <= 1
     np.testing.assert_allclose(product.power_output_db, -35)
     TonePowerArtifact().write(SimpleNamespace(data=product), path=tmp_path)
