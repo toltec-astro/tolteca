@@ -6,7 +6,7 @@ import numpy as np
 import xarray as xr
 
 from tolteca_kidsproc.analysis import KidsModelAnalysis
-from tolteca_kidsproc.models import MIN_WINDOW_SAMPLES, KidsSweepModel
+from tolteca_kidsproc.models import KidsSweepModel
 from tolteca_kidsproc.segmentation import group_intervals
 
 from ._model_history import bind_analysis
@@ -342,7 +342,7 @@ def screen_plan(  # noqa: PLR0913 -- measured plan, samples, identity, mask and 
             keep &= mask[ci] & np.isfinite(signal[ci]) & np.isfinite(frequency[ci])
             keep &= frequency[ci] > 0
             frequencies.append(frequency[ci, keep])
-        if any(len(f) < MIN_WINDOW_SAMPLES or np.ptp(f) == 0 for f in frequencies):
+        if any(len(f) < _MIN_SAMPLES or np.ptp(f) == 0 for f in frequencies):
             unsupported[rows] = True
             eligible[rows] = False
             continue

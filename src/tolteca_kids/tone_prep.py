@@ -194,8 +194,8 @@ class TonePrepArtifacts(ArtifactSpec[ArtifactContext]):
         Returns
         -------
         list of tollan.pipeline.ArtifactFile
-            Frequency, amplitude, phase, mask and attenuation receipts, plus
-            the power table when a drive-fit reference was used.
+            Frequency, target power, phase and mask receipts, plus the power
+            table with the selected attenuation and band summary.
         """
         return [
             receipt
@@ -211,13 +211,24 @@ class TonePhaseOptimizationConfig(FrozenBaseModel):
     ----------
     trials : int, optional
         Random candidates in addition to the supplied phases, default 32.
-        The supplied phases remain eligible, so the crest factor cannot worsen.
+        The supplied phases remain eligible. Use zero for continuous search alone.
+    continuous : bool, optional
+        Refine the best sampled phases and include intersample peaks in the
+        drive attenuation limit. Disabled by default.
     seed : int or None, optional
         Search seed. Use fixed initial phases as well for repeatable results.
     """
 
-    trials: int = Field(default=32, ge=1)
+    continuous: bool = False
+    trials: int = Field(default=32, ge=0)
     seed: int | None = None
+
+    @model_validator(mode="after")
+    def _validate_search(self):
+        if not self.continuous and not self.trials:
+            msg = "Specify positive trials or enable continuous optimization"
+            raise ValueError(msg)
+        return self
 
 
 class TonePrepConfig(PowerSetupConfig, StepConfig):
@@ -277,7 +288,7 @@ class TonePrepConfig(PowerSetupConfig, StepConfig):
     placeholders : PlaceHolderTones, optional
         Extra masked tones with zero amplitudes; none by default.
     artifacts : TonePrepArtifacts, optional
-        Tone-file and optional drive-fit power-table export specifications.
+        Tone-file and power-table export specifications.
     """
 
     model_config = ConfigDict(extra="forbid")

@@ -555,3 +555,67 @@ visits, 1,366 (1.63%) still met the severe slope criterion. Visits can include
 the same detector multiple times. The 10% repeat criterion is illustrative.
 Neither this count nor the fitted response establishes whether a detector
 can be recovered in a science observation.
+
+## Comb headroom and power by frequency
+
+Tone preparation retains the supplied or generated phases by default. Existing
+random-search configurations keep their original behavior. To refine just the
+input phase vector, set the following under the sweep workflow's tone preparation
+configuration.
+
+```yaml
+tone_prep:
+  enabled: true
+  phase_optimization:
+    continuous: true
+    trials: 0
+```
+
+Positive `trials` (default 32) run the sampled random search before continuous
+refinement. Set both the phase generator and trial seeds for reproducible
+random phases. Recompute for the final ordered comb whenever frequencies,
+coefficients or masks change.
+
+Continuous mode minimizes a smooth approximation to maximum complex power
+at 4× interpolation. It checks the input, random winner if any, and refined
+candidate at 8×. Only a reduction of the 8× peak without an increase at DAC
+samples can replace the input. Both grids use the signed, quantized frequencies
+of the final positive bin owners. The original vector remains eligible.
+The attenuation limit uses the larger checked peak even if no phase changes.
+A marginal target may therefore be rejected even when a sampled-only
+calculation fits. The solver preserves requested powers and quantizes drive
+attenuation down to 0.25 dB steps. Any increase in requested power requires a
+separate decision. Verify the actual controller's gain, attenuation, phase
+readback, analog linearity and ADC margin before using additional headroom.
+The interpolated peak assumes ideal band-limited reconstruction.
+
+Read the preparation dataset or the metadata of `tone_power.ecsv`.
+`tone_phase_source` identifies the winner. Crest factors are linear peak
+power divided by mean power. `tone_crest_factor_8x_initial` and
+`tone_crest_factor_8x` are populated for continuous mode. `dac_peak` and
+`tone_peak_checked` are sampled and checked voltage fractions after scaling.
+
+Every prepared comb and requested acquired-comb power diagnostic includes
+`tone_band_limits_hz` and `tone_band_summary`. Each region records count,
+fraction of active bins and fraction of their summed squared voltage
+coefficients. Count rows with `tone_emitted_owner` true only. Replaced or
+masked rows can share a frequency code without contributing to the sum.
+
+| tone_band | Region | Signed emitted offset from LO in MHz |
+|---:|---|---|
+| −2 | lower_outer | ≤ −220 |
+| −1 | lower_shoulder | (−220, −200] |
+| 0 | interior | (−200, 200) |
+| 1 | upper_shoulder | [200, 220) |
+| 2 | upper_outer | ≥ 220 |
+
+These diagnostics leave the amplitudes unchanged. They describe commanded
+power fractions. Converting them to power at a detector requires the
+frequency-dependent forward gain.
+
+### Sparse Tune groups
+
+After masking, each associated channel needs at least three usable measured
+samples with nonzero frequency span. The screening step marks the entire
+affected group as having insufficient frequency support before sending other
+groups to the fitter. Existing fit window and gain defaults are unchanged.

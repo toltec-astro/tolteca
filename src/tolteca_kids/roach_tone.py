@@ -16,6 +16,8 @@ from scipy.interpolate import CubicSpline
 from tollan.config import FrozenBaseModel
 from tollan.config.types import FrequencyQuantityField
 
+from ._comb_peak import guarded_search
+
 POWER_MODEL = "dac_fourier_coefficient_power"
 DAC_SAMPLE_RATE = 512e6
 DAC_LUT_SIZE = 2**21
@@ -490,6 +492,7 @@ def tone_waveform_attenuation(  # noqa: PLR0913 -- Explicit waveform and hardwar
     mask,
     *,
     phase_trials=0,
+    continuous=False,
     seed=None,
     sample_rate=DAC_SAMPLE_RATE,
     lut_size=DAC_LUT_SIZE,
@@ -504,6 +507,8 @@ def tone_waveform_attenuation(  # noqa: PLR0913 -- Explicit waveform and hardwar
         Baseband Hz, initial phases in radians, and enabled tone rows.
     phase_trials : int, optional
         Number of candidate phase sets, default zero.
+    continuous : bool, optional
+        Refine on a 4x grid and enforce the verified 8x peak at closure.
     seed : int or None, optional
         Random phase-search seed.
     sample_rate : float, optional
@@ -545,6 +550,7 @@ def tone_waveform_attenuation(  # noqa: PLR0913 -- Explicit waveform and hardwar
         phases,
         mask,
         trials=phase_trials,
+        continuous=continuous,
         seed=seed,
         sample_rate=sample_rate,
         lut_size=lut_size,
@@ -559,7 +565,13 @@ def tone_waveform_attenuation(  # noqa: PLR0913 -- Explicit waveform and hardwar
     active = amplitude[owners] * mask[owners]
     writers = np.unique(owners)
     peak_unscaled = np.sqrt(waveform.crest_factor * np.sum(amplitude[writers] ** 2))
-    attenuation_limit = -target_max - 20 * np.log10(peak_unscaled)
+    verified = waveform.verified_crest
+    checked_peak = peak_unscaled
+    if verified is not None:
+        checked_peak = max(
+            peak_unscaled, np.sqrt(verified * np.sum(amplitude[writers] ** 2))
+        )
+    attenuation_limit = -target_max - 20 * np.log10(checked_peak)
     roundoff_db = 1e-10
     if not np.isfinite(attenuation_limit) or attenuation_limit < -roundoff_db:
         msg = "Requested tone powers exceed DAC headroom even at zero attenuation"
@@ -570,10 +582,11 @@ def tone_waveform_attenuation(  # noqa: PLR0913 -- Explicit waveform and hardwar
     )
     gain = float(10 ** ((target_max + atten_drive) / 20))
     peak = gain * peak_unscaled
-    if not np.isfinite(peak) or peak > 1 + 1e-12:
+    checked_peak *= gain
+    if not np.isfinite(checked_peak) or checked_peak > 1 + 1e-12:
         msg = (
             "Requested tone powers exceed DAC headroom at selected drive "
-            f"attenuation {atten_drive:g} dB (peak {peak:g})"
+            f"attenuation {atten_drive:g} dB (peak {checked_peak:g})"
         )
         raise ValueError(msg)
     normalized = (gain * active) ** 2
@@ -585,6 +598,7 @@ def tone_waveform_attenuation(  # noqa: PLR0913 -- Explicit waveform and hardwar
         "waveform": waveform,
         "dac_normalization": gain,
         "dac_peak": peak,
+        "checked_peak": checked_peak,
         "power_normalized": normalized,
         "atten_drive": float(atten_drive),
         "atten_drive_limit": float(attenuation_limit),
@@ -606,7 +620,11 @@ class RoachPhaseResult:
     crest_factor_initial, crest_factor : float
         Initial and selected peak power divided by mean waveform power.
     selected_trial : int
-        Zero retains the supplied phases; positive values select a search trial.
+        Random trial index, or zero for the original or continuous result.
+    source : str
+        Selected phase source, initial, random or continuous.
+    verified_crest_initial, verified_crest : float or None
+        Peak to mean power at 8x interpolation when continuous search is enabled.
     power_fraction : numpy.ndarray
         Power fractions mapped to rows through emitted-bin ownership.
     """
@@ -618,6 +636,9 @@ class RoachPhaseResult:
     crest_factor: float
     selected_trial: int
     power_fraction: np.ndarray
+    source: str = "initial"
+    verified_crest_initial: float | None = None
+    verified_crest: float | None = None
 
 
 def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search parameters.
@@ -627,6 +648,7 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
     mask=None,
     *,
     trials=32,
+    continuous=False,
     seed=None,
     sample_rate=DAC_SAMPLE_RATE,
     lut_size=DAC_LUT_SIZE,
@@ -642,7 +664,10 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
         Enabled tone rows; None enables all rows.
     trials : int, optional
         Number of random candidates after the initial vector, default 32.
-        Zero evaluates the supplied phases without changing them.
+        Zero skips the random search.
+    continuous : bool, optional
+        Refine the sampled winner at 4x resolution. Require improvement at
+        8x resolution without worsening the supplied vector at DAC samples.
     seed : int or None, optional
         NumPy generator seed. Repeatability also requires identical initial phases.
     sample_rate : float, optional
@@ -686,6 +711,7 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
         wave = ifft(spectrum, overwrite_x=True)
         return float(np.max(np.abs(wave)) ** 2 * lut_size**2 / total)
 
+    original = phases.copy()
     initial = best = score(phases)
     selected = 0
     rng = np.random.default_rng(seed)
@@ -697,8 +723,31 @@ def optimize_tone_phases(  # noqa: PLR0913 -- Complete comb and explicit search 
             best = value
             phases = candidate.copy()
             selected = trial
+    source = "random" if selected else "initial"
+    before = after = None
+    if continuous:
+        chosen, source, before, after = guarded_search(
+            bins[writers],
+            active[writers] / np.sqrt(total),
+            original[writers],
+            phases[writers],
+            lut_size,
+        )
+        phases[writers] = chosen
+        if source != "random":
+            selected = 0
+        best = score(phases)
     return RoachPhaseResult(
-        phases, bins, owners, initial, best, selected, power[owners] / total
+        phases,
+        bins,
+        owners,
+        initial,
+        best,
+        selected,
+        power[owners] / total,
+        source,
+        before,
+        after,
     )
 
 

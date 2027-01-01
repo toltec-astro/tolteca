@@ -160,6 +160,39 @@ def compare_drive_fit(frequency, normalized, attenuation, reference, config):
     }
 
 
+def _band_power(waveform, dac):
+    """Count each positive DAC bin once at its signed emitted frequency."""
+    bins = waveform.bins
+    signed = np.where(bins < dac.lut_size // 2, bins, bins - dac.lut_size)
+    hz = signed * (dac.sample_rate.to_value(u.Hz) / dac.lut_size)
+    fraction = waveform.power_fraction
+    emitted = (waveform.owners == np.arange(len(bins))) & (fraction > 0)
+    limits = (200e6, 220e6)
+    # Codes ±1 denote the shoulders, ±2 the outermost region. Zero is central.
+    region = (np.sign(hz) * np.searchsorted(limits, np.abs(hz), side="right")).astype(
+        int
+    )
+    names = (
+        "lower_outer",
+        "lower_shoulder",
+        "interior",
+        "upper_shoulder",
+        "upper_outer",
+    )
+    summary = {}
+    for code, name in enumerate(names, start=-2):
+        selected = emitted & (region == code)
+        summary[name] = {
+            "count": int(selected.sum()),
+            "tone_fraction": float(selected.sum() / emitted.sum()),
+            "power_fraction": float(fraction[selected].sum()),
+        }
+    return (
+        {"tone_band": region, "tone_emitted_owner": emitted},
+        {"tone_band_limits_hz": list(limits), "tone_band_summary": summary},
+    )
+
+
 def power_setup_diagnostics(  # noqa: PLR0913 -- Complete comb and consumer-owned reference.
     frequency, baseband, amplitude, phase, mask, *, meta, config, channels
 ):
@@ -217,6 +250,9 @@ def power_setup_diagnostics(  # noqa: PLR0913 -- Complete comb and consumer-owne
         "absolute_power_status": "not_calibrated",
         "crest_factor": waveform.crest_factor,
     }
+    regions, summary = _band_power(waveform, config.dac)
+    values.update(regions)
+    attrs.update(summary)
     attrs["config"] = PowerSetupConfig.model_validate(
         {name: getattr(config, name) for name in PowerSetupConfig.model_fields}
     ).model_dump(mode="json")
@@ -432,6 +468,7 @@ def _close_tone_power(tones, config, target, source, diagnostic):
         initial_phases,
         active,
         phase_trials=0 if optimization is None else optimization.trials,
+        continuous=optimization is not None and optimization.continuous,
         seed=None if optimization is None else optimization.seed,
         sample_rate=config.dac.sample_rate.to_value(u.Hz),
         lut_size=config.dac.lut_size,
@@ -440,6 +477,9 @@ def _close_tone_power(tones, config, target, source, diagnostic):
         msg = "An enabled output tone is suppressed by a masked DAC-bin owner"
         raise ValueError(msg)
     waveform = closure["waveform"]
+    regions, summary = _band_power(waveform, config.dac)
+    values.update(regions)
+    attrs.update(summary)
     search = waveform
     amplitude, active = closure["amplitudes"], closure["mask"]
     signed = np.where(
@@ -467,6 +507,10 @@ def _close_tone_power(tones, config, target, source, diagnostic):
         tone_crest_factor_probes=search.crest_factor,
         tone_crest_factor=waveform.crest_factor,
         tone_phase_selected_trial=search.selected_trial,
+        tone_phase_source=search.source,
+        tone_crest_factor_8x_initial=search.verified_crest_initial,
+        tone_crest_factor_8x=search.verified_crest,
+        tone_peak_checked=closure["checked_peak"],
         tone_phase_optimization=None
         if optimization is None
         else optimization.model_dump(mode="json"),
